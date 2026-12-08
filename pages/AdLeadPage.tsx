@@ -52,15 +52,11 @@ const buildSource = (plan: AdPlan, lang: AdLang) => {
   return (campaign ? `${base}-${campaign.replace(/[^\w-]/g, '')}` : base).slice(0, 40);
 };
 
-// Reklama sahifasidagi aloqa raqami: lifetime sahifalarida alohida raqam turadi
-const OUR_PHONE_BY_PLAN: Record<AdPlan, string> = {
-  lifetime: '+998 93 750 59 96',
-  monthly: '+998 90 824 29 92',
-};
+// Reklama sahifalaridagi (lifetime, monthly) aloqa raqami
+const OUR_PHONE = '+998 93 750 59 96';
 
 export default function AdLeadPage({ plan, lang }: AdLeadPageProps) {
   const text = AD_LEAD_TEXT[lang];
-  const OUR_PHONE = OUR_PHONE_BY_PLAN[plan];
   const [sentBefore] = useState(readSentLead);
   const [name, setName] = useState(sentBefore?.name ?? '');
   const [clinic, setClinic] = useState('');
