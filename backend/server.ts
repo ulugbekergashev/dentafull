@@ -9943,6 +9943,7 @@ registerInstagramRoutes(app, {
 });
 if (instagram.cfg) {
     console.log(`📸 Instagram Direct yoqilgan (ilova ${instagram.cfg.appId})`);
+    instagram.startRecovery();
     // 60 kunlik tokenlar har kuni tekshiriladi, tugashiga 10 kun qolganda uzaytiriladi
     cron.schedule('20 4 * * *', () => {
         instagram.refreshTokens().catch((e: any) => console.error('[instagram] token yangilash:', e?.message));

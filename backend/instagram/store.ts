@@ -52,11 +52,16 @@ export const createInstagramStore = (db: SqlClient) => ({
         return rows[0] ? toAccount(rows[0]) : null;
     },
 
-    /** Ulash: bu akkaunt boshqa klinikada bo'lsa — o'sha yerdan olinadi (bir akkaunt — bir klinika) */
+    /**
+     * Ulash: bu akkaunt boshqa klinikada bo'lsa — o'sha yerdan olinadi (bir akkaunt — bir klinika).
+     * Klinikaning o'z yozuvi bitta buyruqda yangilanadi: xato bo'lsa eski ulanish yo'qolmaydi.
+     */
     async saveAccount(a: { clinicId: string; igUserId: string; username: string; accessToken: string; tokenExpiresAt: Date }): Promise<void> {
-        await db.$executeRaw`DELETE FROM "InstagramAccount" WHERE "igUserId" = ${a.igUserId} OR "clinicId" = ${a.clinicId}`;
+        await db.$executeRaw`DELETE FROM "InstagramAccount" WHERE "igUserId" = ${a.igUserId} AND "clinicId" <> ${a.clinicId}`;
         await db.$executeRaw`INSERT INTO "InstagramAccount" ("clinicId", "igUserId", "username", "accessToken", "tokenExpiresAt", "autoReply", "problem", "connectedAt")
-            VALUES (${a.clinicId}, ${a.igUserId}, ${a.username}, ${a.accessToken}, ${a.tokenExpiresAt}, ${true}, ${null}, ${new Date()})`;
+            VALUES (${a.clinicId}, ${a.igUserId}, ${a.username}, ${a.accessToken}, ${a.tokenExpiresAt}, ${true}, ${null}, ${new Date()})
+            ON CONFLICT ("clinicId") DO UPDATE SET "igUserId" = EXCLUDED."igUserId", "username" = EXCLUDED."username",
+                "accessToken" = EXCLUDED."accessToken", "tokenExpiresAt" = EXCLUDED."tokenExpiresAt", "problem" = NULL, "connectedAt" = EXCLUDED."connectedAt"`;
     },
 
     async updateToken(clinicId: string, accessToken: string, tokenExpiresAt: Date): Promise<void> {
@@ -112,6 +117,26 @@ export const createInstagramStore = (db: SqlClient) => ({
         const rows = await db.$queryRaw<any[]>`SELECT COUNT(*) AS "n" FROM "InstagramMessage"
             WHERE "clinicId" = ${clinicId} AND "igsid" = ${igsid} AND "direction" = ${direction} AND "createdAt" >= ${since}`;
         return Number(rows[0]?.n ?? 0);
+    },
+
+    /** Klinikaning hamma suhbatlaridagi shu turdagi xabarlar soni (klinika bo'yicha chegara) */
+    async countClinicSince(clinicId: string, direction: IgDirection, since: Date): Promise<number> {
+        const rows = await db.$queryRaw<any[]>`SELECT COUNT(*) AS "n" FROM "InstagramMessage"
+            WHERE "clinicId" = ${clinicId} AND "direction" = ${direction} AND "createdAt" >= ${since}`;
+        return Number(rows[0]?.n ?? 0);
+    },
+
+    /**
+     * Javobsiz qolgan suhbatlar: oxirgi xabar mijozniki, u since..until oralig'ida yozilgan
+     * va klinikada avto-javob yoqiq. Server qayta ishga tushganda yo'qolgan navbatni tiklash uchun.
+     */
+    async unansweredThreads(since: Date, until: Date, limit = 50): Promise<{ clinicId: string; igsid: string }[]> {
+        return db.$queryRaw<{ clinicId: string; igsid: string }[]>`SELECT DISTINCT m."clinicId", m."igsid" FROM "InstagramMessage" m
+            JOIN "InstagramAccount" a ON a."clinicId" = m."clinicId" AND a."autoReply" = ${true}
+            WHERE m."direction" = 'in' AND m."createdAt" >= ${since} AND m."createdAt" <= ${until}
+              AND NOT EXISTS (SELECT 1 FROM "InstagramMessage" x
+                  WHERE x."clinicId" = m."clinicId" AND x."igsid" = m."igsid" AND x."createdAt" > m."createdAt")
+            LIMIT ${limit}`;
     },
 
     async deleteMessagesOfClinic(clinicId: string): Promise<void> {

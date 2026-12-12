@@ -17,7 +17,12 @@ export interface InstagramModule {
     graph: InstagramGraph | null;
     inbox: InstagramInbox | null;
     refreshTokens(now?: number): Promise<{ refreshed: number; failed: number }>;
+    /** Javobsiz qolgan suhbatlarni davriy tiklash (server qayta ishga tushgandan keyin ham) */
+    startRecovery(): void;
 }
+
+const RECOVERY_FIRST_MS = 60_000;
+const RECOVERY_EVERY_MS = 5 * 60_000;
 
 export const createInstagram = (
     db: SqlClient,
@@ -48,7 +53,14 @@ export const createInstagram = (
         return { refreshed, failed };
     };
 
-    return { cfg, store, graph, inbox, refreshTokens };
+    const startRecovery = () => {
+        if (!inbox) return;
+        const tick = () => inbox.recover().catch(e => console.error('[instagram] tiklash:', (e as Error).message));
+        setTimeout(tick, RECOVERY_FIRST_MS).unref();
+        setInterval(tick, RECOVERY_EVERY_MS).unref();
+    };
+
+    return { cfg, store, graph, inbox, refreshTokens, startRecovery };
 };
 
 export { INSTAGRAM_MIGRATIONS } from './schema';

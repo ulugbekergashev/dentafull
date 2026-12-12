@@ -10,7 +10,7 @@ import type { InstagramConfig } from '../config';
 import { createGraph, splitForInstagram } from '../graph';
 import { createInbox } from '../inbox';
 import { createInstagram, registerInstagramRoutes } from '../index';
-import { cleanReply, extractUzPhone, toChatTurns } from '../reply';
+import { cleanReply, extractUzPhone, publicProfile, toChatTurns } from '../reply';
 import { createStateSigner, readSignedRequest, validWebhookSignature } from '../signing';
 import { createInstagramStore } from '../store';
 import { sqliteClient } from './sqlite';
@@ -85,6 +85,10 @@ describe('reply helpers', () => {
         assert.equal(parts.join(' ').replace(/\s+/g, ' ').trim(), 'салом '.repeat(400).trim());
     });
 
+    test('mijozga ko\'rinadigan profilda faol bemorlar soni yo\'q', () => {
+        assert.equal(publicProfile('Klinika: Smile.\nFaol bemorlar: 812 ta.\nIsh vaqti: 9:00 — 18:00.'), 'Klinika: Smile.\nIsh vaqti: 9:00 — 18:00.');
+    });
+
     test('model qo\'shgan «Administrator:» boshlanishini olib tashlaydi', () => {
         assert.equal(cleanReply('Administrator: Salom!'), 'Salom!');
     });
@@ -126,6 +130,11 @@ describe('store (haqiqiy SQL)', () => {
         await store.saveAccount({ clinicId: 'c2', igUserId: 'IG1', username: 'a', accessToken: 't2', tokenExpiresAt: exp });
         assert.equal(await store.accountByClinic('c1'), null);
         assert.equal((await store.accountByIgUser('IG1'))?.clinicId, 'c2');
+        // Qayta ulash (o'sha klinika) — yozuv yangilanadi, muammo tozalanadi
+        await store.setProblem('c2', 'eski muammo');
+        await store.saveAccount({ clinicId: 'c2', igUserId: 'IG1', username: 'b', accessToken: 't2b', tokenExpiresAt: exp });
+        assert.equal((await store.accountByClinic('c2'))?.username, 'b');
+        assert.equal((await store.accountByClinic('c2'))?.problem, null);
         await store.setAutoReply('c2', false);
         assert.equal((await store.accountByClinic('c2'))?.autoReply, false);
         assert.equal((await store.expiringBefore(new Date(Date.now() + 2 * 86_400_000))).length, 1);
@@ -271,6 +280,57 @@ describe('inbox', () => {
         await inbox.idle();
         assert.equal(ig.sent.length, 0);
         assert.equal((await store.thread('c1', 'x')).length, 0);
+    });
+
+    test('uzun javob bir necha xabarga bo\'linsa — aks-sadolar xodim yozgani deb olinmaydi, AI jim qolmaydi', async () => {
+        const { store, inbox } = makeInbox();
+        aiReply = 'Здравствуйте! '.repeat(120);
+        await inbox.handleWebhook(incoming('m1', 'Привет'));
+        await inbox.idle();
+        assert.ok(ig.sent.length >= 2, 'javob bo\'linishi kerak edi');
+        for (const [i, s] of ig.sent.entries()) await inbox.handleWebhook(echo(`out-${i + 1}`, s.text));
+        assert.ok((await store.thread('c1', 'CUST1', 50)).every(m => m.direction !== 'owner'));
+        aiReply = 'Qisqa javob';
+        await inbox.handleWebhook(incoming('m2', 'Ещё вопрос'));
+        await inbox.idle();
+        assert.equal(ig.sent[ig.sent.length - 1].text, 'Qisqa javob');
+    });
+
+    test('klinika bo\'yicha soatlik chegara: ko\'p akkauntdan yozilsa ham AI to\'xtaydi', async () => {
+        const { store, inbox } = makeInbox();
+        for (let i = 0; i < 200; i++) await store.addMessage({ clinicId: 'c1', igsid: `spam${i}`, direction: 'ai', text: 'x', mid: `ai-${i}` });
+        await inbox.handleWebhook(incoming('m1', 'Salom'));
+        await inbox.idle();
+        assert.equal(ig.sent.length, 0);
+    });
+
+    test('Meta vaqtni soniyada yuborsa ham 24 soat qoidasi to\'g\'ri ishlaydi', async () => {
+        const { inbox } = makeInbox();
+        await inbox.handleWebhook(incoming('m1', 'Salom', 'CUST1', Math.floor(Date.now() / 1000)));
+        await inbox.idle();
+        assert.equal(ig.sent.length, 1);
+    });
+
+    test('server qayta ishga tushsa — javobsiz qolgan suhbat tiklanadi', async () => {
+        const { store, inbox } = makeInbox();
+        // Taymer yo'qolgan holat: xabar bazada, javob yo'q (5 daqiqa oldin yozilgan)
+        await store.addMessage({ clinicId: 'c1', igsid: 'LOST', direction: 'in', text: 'Salom?', mid: 'lost-1', at: new Date(Date.now() - 5 * 60_000) });
+        // Javob berilgani va yangisi (taymeri hali ishlayotgan) — tiklanmaydi
+        await store.addMessage({ clinicId: 'c1', igsid: 'DONE', direction: 'in', text: 'a', mid: 'done-1', at: new Date(Date.now() - 6 * 60_000) });
+        await store.addMessage({ clinicId: 'c1', igsid: 'DONE', direction: 'ai', text: 'b', mid: 'done-2', at: new Date(Date.now() - 5 * 60_000) });
+        await store.addMessage({ clinicId: 'c1', igsid: 'FRESH', direction: 'in', text: 'c', mid: 'fresh-1', at: new Date() });
+        assert.equal(await inbox.recover(), 1);
+        await inbox.idle();
+        assert.deepEqual(ig.sent.map(s => s.recipient), ['LOST']);
+        assert.equal(await inbox.recover(), 0, 'javob berilgach qayta navbatga qo\'yilmaydi');
+    });
+
+    test('token yaroqsiz bo\'lgach AI chaqirilmaydi (bekorga xarajat yo\'q)', async () => {
+        const { store, inbox } = makeInbox();
+        await store.setProblem('c1', 'Instagram ulanishi uzilgan — qayta ulang');
+        await inbox.handleWebhook(incoming('m1', 'Salom'));
+        await inbox.idle();
+        assert.equal(aiCalls.length, 0);
     });
 
     test('token yaroqsiz (190) — klinikada muammo yoziladi', async () => {

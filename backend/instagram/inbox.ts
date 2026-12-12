@@ -3,21 +3,27 @@
 // xabarlar yig'iladi) → AI javobi → Direct'ga. Telefon raqami yozilsa — lid.
 
 import type { InstagramGraph } from './graph';
-import { InstagramApiError } from './graph';
+import { InstagramApiError, splitForInstagram } from './graph';
 import type { IgAccount, InstagramStore } from './store';
-import { REPLY_MAX_TOKENS, cleanReply, extractUzPhone, patientSystemPrompt, toChatTurns, type ChatTurn } from './reply';
+import { REPLY_MAX_TOKENS, cleanReply, extractUzPhone, patientSystemPrompt, publicProfile, toChatTurns, type ChatTurn } from './reply';
 
 const HOUR_MS = 3_600_000;
 /** Mijoz ketma-ket yozadi — oxirgi xabardan keyin shuncha kutib, bitta javob */
 const DEFAULT_DEBOUNCE_MS = 4_000;
 /** Klinika xodimi telefondan o'zi javob yozsa — AI shu suhbatda shuncha jim turadi */
 const OWNER_PAUSE_MS = 2 * HOUR_MS;
-/** Bitta mijozga soatiga ko'pi bilan shuncha AI javobi (sikl va xarajatdan himoya) */
+/** Bitta mijozga soatiga ko'pi bilan shuncha AI xabari (sikl va xarajatdan himoya) */
 const MAX_AI_REPLIES_PER_HOUR = 20;
+/** Bitta klinikaga soatiga ko'pi bilan shuncha AI xabari (ko'p akkauntdan spam bo'lsa ham AI kaliti yonmaydi) */
+const MAX_CLINIC_AI_PER_HOUR = 200;
+/** Javobsiz qolgan suhbatlarni tiklash: shundan eski (taymeri allaqachon ishlagan bo'lishi kerak) xabarlar */
+const RECOVER_MIN_AGE_MS = 2 * 60_000;
 /** Instagram mijozning oxirgi xabaridan 24 soat o'tgach yozishga ruxsat bermaydi */
 const REPLY_WINDOW_MS = 24 * HOUR_MS;
 const AI_DEADLINE_MS = 25_000;
 const ECHO_MEMORY_MS = 5 * 60_000;
+/** Token yaroqsiz (Instagram 190) — qayta ulanmaguncha AI chaqirilmaydi (bekorga xarajat) */
+export const DISCONNECTED_PROBLEM = "Instagram ulanishi uzilgan — qayta ulang";
 
 export interface InboxDeps {
     store: InstagramStore;
@@ -72,15 +78,16 @@ export const createInbox = (deps: InboxDeps) => {
     /** Javob berish kerakmi — sabablari bilan (jurnal va sinov uchun) */
     const shouldReply = async (acc: IgAccount, igsid: string): Promise<{ ok: boolean; why?: string }> => {
         if (!acc.autoReply) return { ok: false, why: 'avto-javob o\'chiq' };
+        if (acc.problem === DISCONNECTED_PROBLEM) return { ok: false, why: 'token yaroqsiz' };
         const t = now();
         const history = await deps.store.thread(acc.clinicId, igsid, 12);
         const last = history[history.length - 1];
         if (!last || last.direction !== 'in') return { ok: false, why: 'oxirgi xabar mijozniki emas' };
         if (t - last.createdAt.getTime() > REPLY_WINDOW_MS) return { ok: false, why: '24 soat o\'tgan' };
-        const ownerRecent = history.some(m => m.direction === 'owner' && t - m.createdAt.getTime() < OWNER_PAUSE_MS);
-        if (ownerRecent) return { ok: false, why: 'xodim o\'zi javob beryapti' };
+        if (await deps.store.countSince(acc.clinicId, igsid, 'owner', new Date(t - OWNER_PAUSE_MS)) > 0) return { ok: false, why: 'xodim o\'zi javob beryapti' };
         const aiCount = await deps.store.countSince(acc.clinicId, igsid, 'ai', new Date(t - HOUR_MS));
         if (aiCount >= MAX_AI_REPLIES_PER_HOUR) return { ok: false, why: 'soatlik chegara' };
+        if (await deps.store.countClinicSince(acc.clinicId, 'ai', new Date(t - HOUR_MS)) >= MAX_CLINIC_AI_PER_HOUR) return { ok: false, why: 'klinika soatlik chegarasi' };
         return { ok: true };
     };
 
@@ -97,7 +104,7 @@ export const createInbox = (deps: InboxDeps) => {
         const [name, profile, clinicKey] = await Promise.all([
             deps.clinicName(clinicId), deps.clinicProfile(clinicId), deps.clinicKey(clinicId),
         ]);
-        const messages: ChatTurn[] = [{ role: 'system', content: patientSystemPrompt(name, profile) }, ...turns];
+        const messages: ChatTurn[] = [{ role: 'system', content: patientSystemPrompt(name, publicProfile(profile)) }, ...turns];
         const reply = cleanReply(await deps.ai.chat(messages, {
             task: 'chat', maxTokens: REPLY_MAX_TOKENS, label: 'instagram', clinicKey, deadlineAt: started + AI_DEADLINE_MS,
         }));
@@ -107,18 +114,22 @@ export const createInbox = (deps: InboxDeps) => {
         const [latest] = await deps.store.thread(clinicId, igsid, 1);
         const unchanged = latest && latest.direction === 'in' && latest.createdAt.getTime() === lastBefore.createdAt.getTime() && latest.text === lastBefore.text;
         if (!unchanged) return;
-        rememberSent(clinicId, igsid, reply);
-        let mid: string | null;
+        // Uzun javob bir nechta xabarga bo'linadi — har bir qismning aks-sadosi tanilishi kerak
+        for (const part of splitForInstagram(reply)) rememberSent(clinicId, igsid, part);
+        let parts: { text: string; mid: string | null }[];
         try {
-            mid = await deps.graph.sendText(acc.accessToken, igsid, reply);
+            parts = await deps.graph.sendText(acc.accessToken, igsid, reply);
         } catch (e) {
             const err = e as InstagramApiError;
             // 190 — token yaroqsiz (egasi ilovani olib tashlagan yoki parolni almashtirgan)
-            if (err.code === 190) await deps.store.setProblem(clinicId, "Instagram ulanishi uzilgan — qayta ulang");
+            if (err.code === 190) await deps.store.setProblem(clinicId, DISCONNECTED_PROBLEM);
             throw e;
         }
-        await deps.store.addMessage({ clinicId, igsid, direction: 'ai', text: reply, mid });
-        await deps.onLog?.({ clinicId, question: turns[turns.length - 1].content, reply, latencyMs: now() - started });
+        for (const part of parts) {
+            await deps.store.addMessage({ clinicId, igsid, direction: 'ai', text: part.text, mid: part.mid })
+                .catch(e => console.error('[instagram] yuborilgan javob yozilmadi:', (e as Error).message));
+        }
+        await deps.onLog?.({ clinicId, question: turns[turns.length - 1].content, reply, latencyMs: now() - started }).catch(() => undefined);
     };
 
     const run = (k: string, clinicId: string, igsid: string) => {
@@ -144,7 +155,8 @@ export const createInbox = (deps: InboxDeps) => {
         if (!msg?.mid || msg.is_deleted) return;
         const text = (msg.text ?? '').trim() || (msg.attachments?.length ? '[rasm yoki fayl]' : '');
         if (!text) return;
-        const at = m.timestamp ? new Date(m.timestamp) : new Date(now());
+        // Meta millisekund yuboradi; soniya kelib qolsa ham (1970 bo'lib qolmasin) to'g'rilanadi
+        const at = m.timestamp ? new Date(m.timestamp < 1e12 ? m.timestamp * 1000 : m.timestamp) : new Date(now());
 
         if (msg.is_echo || m.sender?.id === acc.igUserId) {
             const peer = m.recipient?.id;
@@ -179,6 +191,23 @@ export const createInbox = (deps: InboxDeps) => {
                     await onMessaging(acc, m).catch(e => console.error('[instagram] xabar saqlanmadi:', (e as Error).message));
                 }
             }
+        },
+
+        /**
+         * Server qayta ishga tushganda xotiradagi taymerlar yo'qoladi — javobsiz qolgan
+         * (oxirgi xabari mijozniki, 24 soatdan yosh) suhbatlar qayta navbatga qo'yiladi.
+         */
+        async recover(): Promise<number> {
+            const t = now();
+            const threads = await deps.store.unansweredThreads(new Date(t - REPLY_WINDOW_MS), new Date(t - RECOVER_MIN_AGE_MS));
+            let queued = 0;
+            for (const { clinicId, igsid } of threads) {
+                const k = key(clinicId, igsid);
+                if (timers.has(k) || running.has(k)) continue;
+                schedule(clinicId, igsid);
+                queued++;
+            }
+            return queued;
         },
 
         /** Sinov uchun: kutilayotgan va bajarilayotgan hamma javoblar tugashini kutadi */

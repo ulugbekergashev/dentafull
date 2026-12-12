@@ -89,16 +89,25 @@ export const InstagramCard: React.FC<Props> = ({ clinicId, canEdit }) => {
         }
     };
 
-    const connect = () => run(async () => {
-        const { url } = await api.instagram.connectUrl(clinicId);
-        const popup = window.open(url, 'instagram-connect', 'width=520,height=720');
-        if (!popup) throw new Error(tx.popupBlocked);
-        setWaiting(true);
+    const connect = () => {
+        // Oyna bosish paytining o'zida ochiladi: so'rovdan keyin ochilsa Safari/iOS uni to'sadi
+        const popup = window.open('about:blank', 'instagram-connect', 'width=520,height=720');
+        if (!popup) { setError(tx.popupBlocked); return; }
+        run(async () => {
+            try {
+                const { url } = await api.instagram.connectUrl(clinicId);
+                popup.location.href = url;
+            } catch (e) {
+                popup.close();
+                throw e;
+            }
+            setWaiting(true);
         // Oyna yopilsa (xabar kelmasa ham) — holat qayta o'qiladi
-        const timer = window.setInterval(() => {
-            if (popup.closed) { window.clearInterval(timer); setWaiting(false); load(); }
-        }, 1000);
-    });
+            const timer = window.setInterval(() => {
+                if (popup.closed) { window.clearInterval(timer); setWaiting(false); load(); }
+            }, 1000);
+        });
+    };
 
     if (!status?.available) return null;
 

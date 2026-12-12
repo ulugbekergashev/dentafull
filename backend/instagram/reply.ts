@@ -28,6 +28,10 @@ export const patientSystemPrompt = (clinicName: string, clinicProfile: string): 
     clinicProfile || "(ma'lumot yo'q — narx va vaqt haqida administrator javob beradi deb ayt)",
 ].join('\n');
 
+/** Mijozga ko'rinadigan profil: ichki raqamlar (faol bemorlar soni) olib tashlanadi */
+export const publicProfile = (profile: string): string =>
+    profile.split('\n').filter(line => !/^\s*Faol bemorlar\b/i.test(line)).join('\n');
+
 /** Yozishma → AI uchun suhbat. Klinika egasi o'zi yozgan javoblar ham assistant sifatida (kontekst uchun) */
 export const toChatTurns = (history: IgMessage[]): ChatTurn[] => {
     const turns: ChatTurn[] = [];

@@ -110,18 +110,18 @@ export const createGraph = (cfg: InstagramConfig, fetchFn: typeof fetch = fetch)
             }
         },
 
-        /** Direct'ga javob; uzun bo'lsa bir nechta xabar. Oxirgi xabar id'sini qaytaradi */
-        async sendText(token: string, recipientId: string, text: string): Promise<string | null> {
-            let last: string | null = null;
+        /** Direct'ga javob; uzun bo'lsa bir nechta xabar. Har bir qism: matni va Instagram id'si */
+        async sendText(token: string, recipientId: string, text: string): Promise<{ text: string; mid: string | null }[]> {
+            const sent: { text: string; mid: string | null }[] = [];
             for (const part of splitForInstagram(text)) {
                 const j = await call(api('/me/messages'), {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
                     body: JSON.stringify({ recipient: { id: recipientId }, message: { text: part } }),
                 }, token);
-                last = j.message_id ? String(j.message_id) : last;
+                sent.push({ text: part, mid: j.message_id ? String(j.message_id) : null });
             }
-            return last;
+            return sent;
         },
     };
 };

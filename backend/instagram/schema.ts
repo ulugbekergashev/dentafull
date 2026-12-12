@@ -1,6 +1,8 @@
 // Instagram jadvallari — server.ts dagi runStartupMigrations() ketma-ket bajaradi.
 // Faqat QO'SHADI (CREATE ... IF NOT EXISTS). Prisma sxemasiga kiritilmagan:
 // modul o'z jadvallariga xom SQL bilan murojaat qiladi (instagram/store.ts).
+// DIQQAT: `prisma db push --accept-data-loss` sxemada yo'q jadvallarni o'chiradi —
+// bu bazada db push ishlatmang (deploy migratsiyalari faqat shu ro'yxat orqali).
 
 import type { MigrationSql } from '../support/schema';
 
