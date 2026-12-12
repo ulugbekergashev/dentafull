@@ -15,6 +15,7 @@ import { UserRole, Doctor, Clinic, SubscriptionPlan, Service, ServiceCategory, L
 import { User, DollarSign, Users, Edit, Trash2, CheckCircle, Bot, Phone, MessageSquare, Building2, Plus, Activity, RefreshCw, KeyRound, Copy, Eye, EyeOff, Link2, ChevronDown, Sparkles, AlertTriangle, CreditCard, Plug, MapPin, SlidersHorizontal, History } from 'lucide-react';
 import { AuditLogPanel } from '../components/AuditLogPanel';
 import { LabOptionsCard } from '../components/LabOptionsCard';
+import { InstagramCard } from '../components/InstagramCard';
 import { api, API_URL, isDemoMode } from '../services/api';
 import { readAuthRaw } from '../services/authStore';
 import { usePerms } from '../context/PermissionsContext';
@@ -1284,6 +1285,7 @@ export const Settings: React.FC<SettingsProps> = ({
                      {/* Telegram bot va Eskiz SMS (birlashtirilgan) */}
                      {integrationTab === 'messaging' && (
                   <div className="space-y-6">
+                  <InstagramCard clinicId={currentClinic?.id} canEdit={canEditClinic} />
                   <Card className="p-6">
                      <div className="flex items-center gap-4 mb-6">
                         <div className="p-3 bg-primary-100 dark:bg-primary-900/40 rounded-xl text-primary-600 dark:text-primary-400">

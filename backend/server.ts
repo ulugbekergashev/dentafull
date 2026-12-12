@@ -244,7 +244,9 @@ const jsonBodyLarge = express.json({ limit: '2mb' });
 // xatosi bilan javob kutadi: tanani payme/routes.ts o'zi o'qiydi.
 // Express yo'llari katta-kichik harf va oxirgi "/" ga qaramaydi — bu tekshiruv ham shunday.
 const PAYME_RPC_PATH = /^\/api\/payme\/?$/i;
-app.use((req, res, next) => (req.path === PATIENT_IMPORT_PATH || PAYME_RPC_PATH.test(req.path) ? next() : jsonBody(req, res, next)));
+// /api/instagram/webhook — Meta imzosi xom tanadan hisoblanadi: tanani instagram/routes.ts o'zi o'qiydi.
+const INSTAGRAM_WEBHOOK_RE = /^\/api\/instagram\/webhook\/?$/i;
+app.use((req, res, next) => (req.path === PATIENT_IMPORT_PATH || PAYME_RPC_PATH.test(req.path) || INSTAGRAM_WEBHOOK_RE.test(req.path) ? next() : jsonBody(req, res, next)));
 // Tashqi lid manbalari ko'pincha oddiy forma (x-www-form-urlencoded) yuboradi —
 // JSON'dan tashqari uni ham qabul qilamiz.
 app.use(express.urlencoded({ extended: true }));
@@ -9888,6 +9890,65 @@ if (paymeConfig) {
     console.log(`💳 Payme yoqilgan${paymeConfig.test ? ' (sinov muhiti)' : ''}${paymeConfig.fiscal ? '' : " — MXIK kodi yo'q, chekda soliq ma'lumoti bo'lmaydi"}`);
 }
 
+// ─── Instagram Direct (backend/instagram) ────────────────────────────────────
+// IG_APP_ID va IG_APP_SECRET qo'yilmaguncha o'chiq: Sozlamalarda tugma ko'rinmaydi.
+// Mijoz Direct'ga yozadi → DentaCRM AI javob beradi → telefon yozilsa lid.
+const { createInstagram, registerInstagramRoutes } = require('./instagram');
+/** Instagram'dan kelgan bir raqamni bir kunda qayta lid qilmaymiz (mijoz raqamini takrorlaydi) */
+const INSTAGRAM_LEAD_DEDUP_MS = 24 * 60 * 60 * 1000;
+const instagram = createInstagram(prisma, {
+    ai: { chat: aiChat },
+    clinicName: async (clinicId: string) =>
+        (await prisma.clinic.findUnique({ where: { id: clinicId }, select: { name: true } }))?.name || 'Klinika',
+    clinicProfile: (clinicId: string) => clinicContext(clinicId),
+    clinicKey: (clinicId: string) => getClinicKey(clinicId),
+    onLead: async (clinicId: string, info: { phone: string; name: string; username: string | null; text: string }) => {
+        const since = new Date(Date.now() - INSTAGRAM_LEAD_DEDUP_MS);
+        const duplicate = await prisma.lead.findFirst({ where: { clinicId, phone: info.phone, createdAt: { gte: since } }, select: { id: true } });
+        if (duplicate) return;
+        const clinic = await prisma.clinic.findUnique({ where: { id: clinicId } });
+        if (!clinic) return;
+        const lead = await prisma.lead.create({
+            data: {
+                name: info.name.slice(0, 120),
+                phone: info.phone,
+                source: 'Instagram',
+                notes: `Instagram Direct${info.username ? ` (@${info.username})` : ''}: ${info.text.slice(0, 500)}`,
+                status: 'New',
+                clinicId,
+            },
+        });
+        await notifyNewLead(clinic, lead);
+    },
+    onLog: async (e: { clinicId: string; question: string; reply: string; latencyMs: number }) => {
+        await logAi({ clinicId: e.clinicId, endpoint: 'instagram', question: e.question, reply: e.reply, latencyMs: e.latencyMs, role: 'PATIENT' });
+    },
+});
+registerInstagramRoutes(app, {
+    cfg: instagram.cfg,
+    store: instagram.store,
+    graph: instagram.graph,
+    inbox: instagram.inbox,
+    stateSecret: JWT_SECRET,
+    authenticateToken,
+    canEditSettings: (req: any, res: any) => allow(req, res, p => p.can('settings', 'clinic', 'edit'), "klinika sozlamalari"),
+    clinicIdOf: (req: any) => getScopedClinicId(req),
+    onConnected: async (clinicId: string, username: string) => {
+        const clinic = await prisma.clinic.findUnique({ where: { id: clinicId }, select: { telegramChatId: true } });
+        if (!clinic?.telegramChatId) return;
+        await botManager.notifyClinicUser(clinicId, clinic.telegramChatId,
+            `📸 Instagram @${username} DentaCRM'ga ulandi — Direct'ga yozganlarga AI javob beradi, telefon raqami yozilsa lid bo'ladi.`,
+            undefined, 'InstagramConnected');
+    },
+});
+if (instagram.cfg) {
+    console.log(`📸 Instagram Direct yoqilgan (ilova ${instagram.cfg.appId})`);
+    // 60 kunlik tokenlar har kuni tekshiriladi, tugashiga 10 kun qolganda uzaytiriladi
+    cron.schedule('20 4 * * *', () => {
+        instagram.refreshTokens().catch((e: any) => console.error('[instagram] token yangilash:', e?.message));
+    }, { timezone: 'Asia/Tashkent' });
+}
+
 // Oldindan ogohlantirish (obuna tugashi, bot o'chgani, ketmagan xabarlar) —
 // har soatda; ish soatlaridan tashqarida o'zi jim turadi (support/proactive.ts).
 cron.schedule('5 * * * *', () => {
@@ -9962,6 +10023,7 @@ const migrationStep = async (label: string, sql: string): Promise<boolean> => {
 
 const { SUPPORT_MIGRATIONS } = require('./support/schema');
 const { PAYME_MIGRATIONS } = require('./payme/schema');
+const { INSTAGRAM_MIGRATIONS } = require('./instagram/schema');
 
 const columnExists = async (table: string, column: string): Promise<boolean> => {
     try {
@@ -10400,6 +10462,9 @@ async function runStartupMigrations() {
 
     // --- Payme buyurtma va tranzaksiyalari (backend/payme/schema.ts) — yangi jadvallar ---
     for (const step of PAYME_MIGRATIONS) await migrationStep(step.label, step.sql);
+
+    // --- Instagram Direct: ulangan akkauntlar va yozishmalar (backend/instagram/schema.ts) ---
+    for (const step of INSTAGRAM_MIGRATIONS) await migrationStep(step.label, step.sql);
 
     console.log('✅ Startup migrations applied');
 }

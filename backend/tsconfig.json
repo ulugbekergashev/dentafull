@@ -53,7 +53,8 @@
         "passwordChange.ts",
         "patientImport.ts",
         "support/*.ts",
-        "payme/*.ts"
+        "payme/*.ts",
+        "instagram/*.ts"
     ],
     "exclude": [
         "node_modules",

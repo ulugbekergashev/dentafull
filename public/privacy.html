@@ -69,7 +69,7 @@
         <div class="card">
             <div class="brand">🦷 DentaCRM</div>
             <h1>Maxfiylik siyosati</h1>
-            <p class="updated">Oxirgi yangilanish: 2026-yil 20-iyul</p>
+            <p class="updated">Oxirgi yangilanish: 2026-yil 12-dekabr</p>
 
             <p>Ushbu Maxfiylik siyosati DentaCRM platformasi (keyingi o'rinlarda — «Platforma», «biz») foydalanuvchilarning shaxsiy ma'lumotlarini qanday to'plashi, ishlatishi va himoya qilishini tushuntiradi. Platformadan foydalanish orqali siz ushbu siyosatga rozilik bildirasiz.</p>
 
@@ -78,6 +78,7 @@
                 <li><strong>Klinika ma'lumotlari:</strong> klinika nomi, manzili, telefon raqami, elektron pochtasi, mas'ul shaxs ismi.</li>
                 <li><strong>Bemor ma'lumotlari:</strong> klinika xodimlari tomonidan kiritiladigan ism-familiya, telefon raqami, tug'ilgan sana, tibbiy yozuvlar. Bu ma'lumotlar tegishli klinikaga tegishli bo'lib, faqat shu klinika xodimlariga ko'rinadi.</li>
                 <li><strong>Facebook orqali kelgan murojaatlar (lidlar):</strong> agar klinika o'z Facebook sahifasini Platformaga ulagan bo'lsa, Facebook Lead Ads formalari orqali yuborilgan ism, telefon raqami va forma maydonlaridagi boshqa ma'lumotlar Platformaga qabul qilinadi.</li>
+                <li><strong>Instagram Direct xabarlari:</strong> agar klinika o'z Instagram professional akkauntini Platformaga ulagan bo'lsa, shu akkauntga Direct orqali yozilgan xabarlar matni, yozuvchining Instagram ismi va foydalanuvchi nomi (username) hamda klinika javoblari Platformaga qabul qilinadi.</li>
                 <li><strong>Texnik ma'lumotlar:</strong> tizimga kirish vaqtlari va xavfsizlik uchun zarur jurnal (log) yozuvlari.</li>
             </ul>
 
@@ -85,6 +86,7 @@
             <ul>
                 <li>Klinikalarga bemorlar qabulini, davolash jarayonini va moliyaviy hisob-kitoblarni yuritish imkonini berish;</li>
                 <li>Facebook Lead Ads orqali kelgan murojaatlarni tegishli klinikaning CRM tizimiga yetkazish;</li>
+                <li>Klinikaning Instagram Direct'iga yozgan mijozlarga klinika nomidan javob berish (shu jumladan klinika yoqib qo'ygan sun'iy intellekt yordamchisi orqali) va qabulga yozilish so'rovini klinikaga yetkazish;</li>
                 <li>Bemorlarga qabul eslatmalarini (SMS yoki Telegram orqali) yuborish;</li>
                 <li>Platforma xavfsizligini ta'minlash va texnik nosozliklarni bartaraf etish.</li>
             </ul>
@@ -97,10 +99,18 @@
             </ul>
             <p>Facebook orqali olingan ma'lumotlar faqat tegishli klinikaga ko'rsatiladi, uchinchi shaxslarga sotilmaydi yoki berilmaydi. Klinika Facebook ulanishini istalgan vaqtda Platforma sozlamalari orqali uzishi mumkin — bunda saqlangan kirish tokenlari darhol o'chiriladi.</p>
 
+            <h2>3.1. Instagram ma'lumotlari bilan ishlash</h2>
+            <p>Klinika o'z Instagram professional akkauntini «Instagram API with Instagram Login» orqali ulaydi va quyidagi ruxsatlarni beradi: <em>instagram_business_basic</em> (akkaunt nomi va identifikatori) va <em>instagram_business_manage_messages</em> (Direct xabarlarini qabul qilish va ularga javob yozish). Bu ma'lumotlar faqat:</p>
+            <ul>
+                <li>mijozning klinikaga yozgan xabariga javob berish uchun;</li>
+                <li>mijoz o'z telefon raqamini qoldirsa, uni klinikaning lidlar ro'yxatiga qo'shish uchun ishlatiladi.</li>
+            </ul>
+            <p>Javob faqat mijoz birinchi bo'lib yozganda va Instagram ruxsat bergan muddat ichida yuboriladi; Platforma ommaviy yoki reklama xabarlari yubormaydi. Instagram ma'lumotlari sotilmaydi, reklama uchun ishlatilmaydi va boshqa klinikalarga ko'rsatilmaydi. Klinika Instagram ulanishini Platforma sozlamalarida yoki Instagram'ning «Ilovalar va saytlar» bo'limida istalgan vaqtda uzishi mumkin — bunda kirish tokeni darhol o'chiriladi. Meta orqali kelgan ma'lumotni o'chirish so'rovi avtomatik bajariladi: klinikaning Instagram ulanishi va Direct yozishmalari Platformadan o'chiriladi.</p>
+
             <h2>4. Ma'lumotlarni uchinchi shaxslarga berish</h2>
             <p>Biz shaxsiy ma'lumotlarni sotmaymiz va reklama maqsadida uchinchi shaxslarga bermaymiz. Ma'lumotlar faqat quyidagi hollarda uzatilishi mumkin:</p>
             <ul>
-                <li>Xizmat ko'rsatish uchun zarur texnik provayderlarga (ma'lumotlar bazasi hostingi, SMS-provayder) — faqat xizmat doirasida;</li>
+                <li>Xizmat ko'rsatish uchun zarur texnik provayderlarga (ma'lumotlar bazasi hostingi, SMS-provayder, javob matnini tayyorlaydigan sun'iy intellekt provayderi) — faqat xizmat doirasida;</li>
                 <li>Qonun talabiga binoan vakolatli davlat organlariga.</li>
             </ul>
 
@@ -116,6 +126,9 @@
                 <p style="margin: 0;"><strong>Ma'lumotlarni o'chirish va boshqa savollar uchun:</strong></p>
                 <p style="margin: 8px 0 0;">📧 <a href="mailto:ergashevulugbek578@gmail.com">ergashevulugbek578@gmail.com</a></p>
             </div>
+
+            <h3 id="data-deletion">Instagram ma'lumotlarini o'chirish</h3>
+            <p>Instagram orqali kelgan ma'lumotlarni o'chirish uchun: Instagram ilovasida <strong>Sozlamalar → Ilovalar va saytlar</strong> bo'limida DentaCRM'ni olib tashlang — ulanish va Direct yozishmalari Platformadan avtomatik o'chiriladi. Yoki yuqoridagi manzilga yozing.</p>
 
             <h2>8. Siyosatga o'zgartirishlar</h2>
             <p>Ushbu siyosat vaqti-vaqti bilan yangilanishi mumkin. Muhim o'zgarishlar haqida Platforma orqali xabar beramiz. Sahifaning yuqorisidagi «Oxirgi yangilanish» sanasi joriy tahrir sanasini ko'rsatadi.</p>

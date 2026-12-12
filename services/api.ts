@@ -222,6 +222,15 @@ async function fetchJson<T>(url: string, options: RequestInit = {}): Promise<T> 
     return response.json();
 }
 
+export interface InstagramStatus {
+    available: boolean;
+    connected: boolean;
+    username: string | null;
+    autoReply: boolean;
+    problem: string | null;
+    tokenExpiresAt: string | null;
+}
+
 export const api = {
     auth: {
         login: async (username: string, password: string) => {
@@ -2062,6 +2071,28 @@ export const api = {
                 method: 'DELETE',
             });
         }
+    },
+    instagram: {
+        // SUPER_ADMIN boshqa klinika nomidan ishlasa — clinicId so'rovda
+        status: (clinicId?: string) => {
+            if (isDemoMode()) return Promise.resolve({ available: false, connected: false, username: null, autoReply: true, problem: null, tokenExpiresAt: null } as InstagramStatus);
+            return fetchJson<InstagramStatus>(`/instagram/status${clinicId ? `?clinicId=${encodeURIComponent(clinicId)}` : ''}`);
+        },
+        connectUrl: (clinicId?: string) => fetchJson<{ url: string }>('/instagram/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clinicId }),
+        }),
+        setAutoReply: (autoReply: boolean, clinicId?: string) => fetchJson<{ success: true; autoReply: boolean }>('/instagram/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoReply, clinicId }),
+        }),
+        disconnect: (clinicId?: string) => fetchJson<{ success: true }>('/instagram/disconnect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clinicId }),
+        }),
     },
     facebook: {
         checkConfig: () => {
