@@ -23,7 +23,11 @@ const trimSlash = (s: string) => s.replace(/\/+$/, '');
 export const readInstagramConfig = (env: NodeJS.ProcessEnv = process.env): InstagramConfig | null => {
     const appId = String(env.IG_APP_ID || '').trim();
     const appSecret = String(env.IG_APP_SECRET || '').trim();
-    const publicApiUrl = trimSlash(String(env.PUBLIC_API_BASE_URL || env.IG_PUBLIC_API_URL || '').trim());
+    // Railway o'zi RAILWAY_PUBLIC_DOMAIN beradi — alohida o'zgaruvchi yozish shart emas.
+    // Meta'ga yozilgan manzil bilan bir xil bo'lishi shart, shuning uchun Railway domeni
+    // PUBLIC_API_BASE_URL'dan oldin (u eski/boshqa domenga qo'yilgan bo'lishi mumkin).
+    const railway = env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : '';
+    const publicApiUrl = trimSlash(String(env.IG_PUBLIC_API_URL || railway || env.PUBLIC_API_BASE_URL || '').trim());
     if (!appId || !appSecret || !publicApiUrl) return null;
     return {
         appId,
