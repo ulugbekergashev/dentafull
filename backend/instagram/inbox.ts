@@ -39,6 +39,11 @@ export interface InboxDeps {
     systemPrompt?: (clinicName: string, profile: string) => string;
     /** AI jurnalidagi belgi */
     aiLabel?: string;
+    /**
+     * Javobdan oldin suhbatni manbadan yangilash (webhook'siz manba: egasi bu orada o'zi yozgan
+     * bo'lishi mumkin — u ko'rinmasa AI eski savolga ikkinchi marta javob beradi)
+     */
+    refreshThread?(clinicId: string, igsid: string): Promise<void>;
     debounceMs?: number;
     now?: () => number;
 }
@@ -110,6 +115,7 @@ export const createInbox = (deps: InboxDeps) => {
     const replyNow = async (clinicId: string, igsid: string): Promise<void> => {
         const acc = await deps.store.accountByClinic(clinicId);
         if (!acc) return;
+        if (deps.refreshThread) await deps.refreshThread(clinicId, igsid);
         const decision = await shouldReply(acc, igsid);
         if (!decision.ok) return;
         const history = await deps.store.thread(clinicId, igsid, 12);

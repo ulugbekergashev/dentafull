@@ -13,7 +13,7 @@ import type { IgAccount, InstagramStore } from './store';
 const API_BASE = 'https://api.sendpulse.com';
 const REQUEST_TIMEOUT_MS = 15_000;
 /** Bitta so'rovda ko'riladigan suhbatlar va har suhbatdan oxirgi xabarlar */
-const CHATS_PER_POLL = 20;
+const CHATS_PER_POLL = 50;
 const MESSAGES_PER_CHAT = 20;
 const DEFAULT_POLL_MS = 8_000;
 /** SendPulse va server soatlari farqi: ulangan zahoti yozilgan xabar «eski» bo'lib qolmasin */
@@ -209,6 +209,7 @@ export const createSalesInstagram = (deps: SalesInstagramDeps) => {
         },
     };
 
+    let refreshThreadImpl: (clinicId: string, igsid: string) => Promise<void> = async () => undefined;
     const inbox = createInbox({
         store,
         graph,
@@ -220,6 +221,7 @@ export const createSalesInstagram = (deps: SalesInstagramDeps) => {
         onLog: deps.onLog,
         systemPrompt: deps.systemPrompt,
         aiLabel: 'instagram-sales',
+        refreshThread: (clinicId, igsid) => refreshThreadImpl(clinicId, igsid),
         debounceMs: deps.debounceMs,
         now: deps.now,
     });
@@ -232,42 +234,66 @@ export const createSalesInstagram = (deps: SalesInstagramDeps) => {
         }
     };
 
+    /**
+     * Bitta suhbatning yangi xabarlarini inbox'ga beradi. Vaqt — o'qilgan payt (SendPulse vaqti emas):
+     * so'rov kechikishi tufayli kech o'qilgan xabar suhbatda AI javobidan oldin turib qolmasin
+     * (aks holda «oxirgi xabar mijozniki emas» deb javobsiz qolardi). Takrorlar mid bo'yicha tushadi.
+     */
+    const syncContact = async (s: SalesSettings, client: SendPulseClient, contact: SpContact): Promise<number> => {
+        const since = new Date(s.connectedAt).getTime() - CLOCK_SKEW_MS;
+        const acc = toAccount(s);
+        const fresh = (await client.messages(contact.id))
+            .map(m => toIncoming(m, contact))
+            .filter((m): m is IncomingMessage => !!m && m.at.getTime() >= since)
+            .sort((a, b) => a.at.getTime() - b.at.getTime());
+        const base = now();
+        let i = 0;
+        for (const m of fresh) await inbox.ingest(acc, { ...m, at: new Date(base + i++) });
+        return fresh.length;
+    };
+
     /** Bitta so'rov: yangi xabarlarni inbox'ga beradi. Sinovda to'g'ridan-to'g'ri chaqiriladi */
     const poll = async (): Promise<number> => {
         const s = await readSettings();
         if (!s) return 0;
-        const acc = toAccount(s);
         const client = clientFor(s.apiKey);
         const since = new Date(s.connectedAt).getTime() - CLOCK_SKEW_MS;
-        let ingested = 0;
+        let chats: SpChat[];
         try {
-            for (const chat of await client.chats(s.botId)) {
-                const contact = chat.contact;
-                const lastAt = chat.inbox_last_message?.created_at ? new Date(chat.inbox_last_message.created_at).getTime() : NaN;
-                if (!contact?.id || !Number.isFinite(lastAt) || lastAt < since) continue;
-                const cursor = seen.get(contact.id) ?? since - 1;
-                if (lastAt <= cursor) continue;
-                const fresh = (await client.messages(contact.id))
-                    .map(m => toIncoming(m, contact))
-                    // takrorlar (oldin o'qilgan) inbox'da mid bo'yicha tushib qoladi
-                    .filter((m): m is IncomingMessage => !!m && m.at.getTime() >= since)
-                    .sort((a, b) => a.at.getTime() - b.at.getTime());
-                for (const m of fresh) {
-                    // SendPulse soati oldinda bo'lsa, javobimiz suhbatda mijoz xabaridan oldin turib qolardi
-                    await inbox.ingest(acc, { ...m, at: new Date(Math.min(m.at.getTime(), now())) });
-                    ingested++;
-                }
-                seen.set(contact.id, lastAt);
-            }
-            lastPollAt = new Date(now()).toISOString();
-            lastError = null;
-            if (s.problem) await setProblem(null);
+            chats = await client.chats(s.botId);
         } catch (e) {
             noteError(e);
             if ((e as InstagramApiError).code === UNAUTHORIZED_CODE) await setProblem('SendPulse kaliti yaroqsiz — qayta ulang');
+            return 0;
         }
+        let ingested = 0;
+        let failed = false;
+        for (const chat of chats) {
+            const contact = chat.contact;
+            const lastAt = chat.inbox_last_message?.created_at ? new Date(chat.inbox_last_message.created_at).getTime() : NaN;
+            if (!contact?.id || !Number.isFinite(lastAt) || lastAt < since) continue;
+            if (lastAt <= (seen.get(contact.id) ?? since - 1)) continue;
+            // Bitta suhbatdagi xato qolganlarini to'smaydi; bu suhbat keyingi so'rovda qayta o'qiladi
+            try {
+                ingested += await syncContact(s, client, contact);
+                seen.set(contact.id, lastAt);
+            } catch (e) {
+                failed = true;
+                noteError(e);
+            }
+        }
+        lastPollAt = new Date(now()).toISOString();
+        if (!failed) lastError = null;
+        if (s.problem) await setProblem(null);
         if (seen.size > 5000) seen.clear();
         return ingested;
+    };
+
+    /** Javobdan oldin: egasi bu orada Instagram'dan o'zi yozgan bo'lsa — ko'rinsin */
+    refreshThreadImpl = async (_clinicId: string, contactId: string) => {
+        const s = await readSettings();
+        if (!s) return;
+        await syncContact(s, clientFor(s.apiKey), { id: contactId }).catch(e => noteError(e));
     };
 
     return {

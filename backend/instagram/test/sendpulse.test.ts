@@ -17,6 +17,7 @@ const fakeSendPulse = () => {
     const history = new Map<string, SpMessage[]>();
     let seq = 0;
     let unauthorized = false;
+    const failing = new Set<string>();
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
     const fetchFn = (async (input: any, init: any = {}) => {
         const url = new URL(String(input));
@@ -33,7 +34,9 @@ const fakeSendPulse = () => {
             return json(200, { success: true, data });
         }
         if (url.pathname === '/instagram/chats/messages') {
-            const msgs = history.get(String(url.searchParams.get('contact_id'))) ?? [];
+            const cid = String(url.searchParams.get('contact_id'));
+            if (failing.has(cid)) return json(500, { success: false, message: 'server error' });
+            const msgs = history.get(cid) ?? [];
             return json(200, { success: true, data: [...msgs].reverse() });
         }
         if (url.pathname === '/instagram/contacts/send') {
@@ -54,7 +57,7 @@ const fakeSendPulse = () => {
         });
         history.set(contactId, list);
     };
-    return { fetchFn, sent, add, setUnauthorized: (v: boolean) => { unauthorized = v; } };
+    return { fetchFn, sent, add, setUnauthorized: (v: boolean) => { unauthorized = v; }, failContact: (id: string) => failing.add(id) };
 };
 
 const PLANS = [
@@ -222,6 +225,44 @@ describe('sotuv Instagram\'i (SendPulse)', () => {
         const far = new Date(Date.now() + 86_400_000);
         assert.equal((await store.unansweredThreads(new Date(0), far)).length, 0);
         assert.equal((await store.unansweredThreadsOf(SALES_INSTAGRAM_ID, new Date(0), far)).length, 1);
+    });
+
+    test('AI javobidan keyin kech o\'qilgan keyingi savol ham javobsiz qolmaydi', async () => {
+        const { sales } = make();
+        await sales.connect('sp_apikey_good');
+        const t0 = Date.now() + 1000;
+        sp.add(CONTACT.id, { direction: 1, text: 'salom', at: t0 });
+        await sales.poll();
+        await sales.inbox.idle();
+        // Mijoz ikkinchi savolni AI javobidan OLDIN yozgan, lekin u keyingi so'rovda o'qildi
+        sp.add(CONTACT.id, { direction: 1, text: 'narxi qancha?', at: t0 + 1 });
+        await sales.poll();
+        await sales.inbox.idle();
+        assert.equal(sp.sent.length, 2);
+    });
+
+    test('egasi javob kutilayotganda o\'zi yozib qo\'ysa — AI javob yubormaydi', async () => {
+        const { sales } = make();
+        await sales.connect('sp_apikey_good');
+        sp.add(CONTACT.id, { direction: 1, text: 'salom', at: Date.now() + 1000 });
+        await sales.poll();
+        // So'rovdan keyin, AI javobidan oldin egasi Instagram'dan yozdi
+        sp.add(CONTACT.id, { direction: 2, channel: 'echo', text: 'Assalomu alaykum, men yordam beraman', at: Date.now() + 1100 });
+        await sales.inbox.idle();
+        assert.equal(sp.sent.length, 0);
+        assert.equal(aiCalls.length, 0);
+    });
+
+    test('bitta suhbat xato bersa ham qolganlari o\'qiladi', async () => {
+        const { sales } = make();
+        await sales.connect('sp_apikey_good');
+        sp.add('c-broken', { direction: 1, text: 'salom', at: Date.now() + 1000 });
+        sp.add(CONTACT.id, { direction: 1, text: 'salom', at: Date.now() + 1000 });
+        sp.failContact('c-broken');
+        assert.equal(await sales.poll(), 1);
+        await sales.inbox.idle();
+        assert.deepEqual(sp.sent.map(x => x.contactId), [CONTACT.id]);
+        assert.match(String((await sales.status()).lastError), /500/);
     });
 
     test('uzish — sozlama o\'chadi', async () => {
