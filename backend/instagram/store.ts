@@ -139,6 +139,15 @@ export const createInstagramStore = (db: SqlClient) => ({
             LIMIT ${limit}`;
     },
 
+    /** Bitta «klinika» bo'yicha javobsiz suhbatlar — InstagramAccount jadvalisiz ulangan manbalar uchun (SendPulse) */
+    async unansweredThreadsOf(clinicId: string, since: Date, until: Date, limit = 50): Promise<{ clinicId: string; igsid: string }[]> {
+        return db.$queryRaw<{ clinicId: string; igsid: string }[]>`SELECT DISTINCT m."clinicId", m."igsid" FROM "InstagramMessage" m
+            WHERE m."clinicId" = ${clinicId} AND m."direction" = 'in' AND m."createdAt" >= ${since} AND m."createdAt" <= ${until}
+              AND NOT EXISTS (SELECT 1 FROM "InstagramMessage" x
+                  WHERE x."clinicId" = m."clinicId" AND x."igsid" = m."igsid" AND x."createdAt" > m."createdAt")
+            LIMIT ${limit}`;
+    },
+
     async deleteMessagesOfClinic(clinicId: string): Promise<void> {
         await db.$executeRaw`DELETE FROM "InstagramMessage" WHERE "clinicId" = ${clinicId}`;
     },

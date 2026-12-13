@@ -27,7 +27,7 @@ export const DISCONNECTED_PROBLEM = "Instagram ulanishi uzilgan — qayta ulang"
 
 export interface InboxDeps {
     store: InstagramStore;
-    graph: InstagramGraph;
+    graph: Pick<InstagramGraph, 'sendText' | 'profile'>;
     ai: { chat(messages: ChatTurn[], opts: Record<string, any>): Promise<string> };
     clinicName(clinicId: string): Promise<string>;
     clinicProfile(clinicId: string): Promise<string>;
@@ -35,8 +35,24 @@ export interface InboxDeps {
     /** Mijoz telefon raqamini yozdi — klinikaga lid (takrorini chaqiruvchi o'zi tekshiradi) */
     onLead(clinicId: string, lead: { phone: string; name: string; username: string | null; text: string }): Promise<void>;
     onLog?(entry: { clinicId: string; question: string; reply: string; latencyMs: number }): Promise<void>;
+    /** AI roli: standart — klinika administratori (bemorlarga). DentaCRM sotuvi uchun boshqasi beriladi */
+    systemPrompt?: (clinicName: string, profile: string) => string;
+    /** AI jurnalidagi belgi */
+    aiLabel?: string;
     debounceMs?: number;
     now?: () => number;
+}
+
+/** Webhook'siz manbadan (masalan, SendPulse) kelgan bitta xabar */
+export interface IncomingMessage {
+    igsid: string;
+    mid: string;
+    text: string;
+    at: Date;
+    /** customer — mijoz yozdi; owner — egasi/operator o'zi javob yozdi (AI shu suhbatda jim turadi) */
+    from: 'customer' | 'owner';
+    name?: string | null;
+    username?: string | null;
 }
 
 interface Messaging {
@@ -104,9 +120,10 @@ export const createInbox = (deps: InboxDeps) => {
         const [name, profile, clinicKey] = await Promise.all([
             deps.clinicName(clinicId), deps.clinicProfile(clinicId), deps.clinicKey(clinicId),
         ]);
-        const messages: ChatTurn[] = [{ role: 'system', content: patientSystemPrompt(name, publicProfile(profile)) }, ...turns];
+        const prompt = (deps.systemPrompt ?? patientSystemPrompt)(name, publicProfile(profile));
+        const messages: ChatTurn[] = [{ role: 'system', content: prompt }, ...turns];
         const reply = cleanReply(await deps.ai.chat(messages, {
-            task: 'chat', maxTokens: REPLY_MAX_TOKENS, label: 'instagram', clinicKey, deadlineAt: started + AI_DEADLINE_MS,
+            task: 'chat', maxTokens: REPLY_MAX_TOKENS, label: deps.aiLabel ?? 'instagram', clinicKey, deadlineAt: started + AI_DEADLINE_MS,
         }));
         if (!reply) return;
         // AI o'ylayotganda yangi xabar kelgan yoki xodim javob yozgan bo'lsa — eski holatga
@@ -169,19 +186,39 @@ export const createInbox = (deps: InboxDeps) => {
         const igsid = m.sender?.id;
         if (!igsid) return;
         const who = await profileOf(acc, igsid);
+        await ingestCustomer(acc, { igsid, mid: msg.mid, text, at, from: 'customer', name: who.name, username: who.username });
+    };
+
+    const ingestCustomer = async (acc: IgAccount, m: IncomingMessage) => {
         const fresh = await deps.store.addMessage({
-            clinicId: acc.clinicId, igsid, direction: 'in', text, mid: msg.mid, senderName: who.name, senderUsername: who.username, at,
+            clinicId: acc.clinicId, igsid: m.igsid, direction: 'in', text: m.text, mid: m.mid, senderName: m.name ?? null, senderUsername: m.username ?? null, at: m.at,
         });
-        if (!fresh) return; // Meta bir xabarni qayta yubordi
-        const phone = extractUzPhone(text);
+        if (!fresh) return; // xabar qayta keldi
+        const phone = extractUzPhone(m.text);
         if (phone) {
-            await deps.onLead(acc.clinicId, { phone, name: who.name || (who.username ? `@${who.username}` : 'Instagram mijoz'), username: who.username, text })
+            const username = m.username ?? null;
+            await deps.onLead(acc.clinicId, { phone, name: m.name || (username ? `@${username}` : 'Instagram mijoz'), username, text: m.text })
                 .catch(e => console.error('[instagram] lid saqlanmadi:', (e as Error).message));
         }
-        schedule(acc.clinicId, igsid);
+        schedule(acc.clinicId, m.igsid);
     };
 
     return {
+        /**
+         * Webhook'siz manbadan kelgan xabar (SendPulse so'rovi). Bir xabar qayta kelsa (mid) — e'tiborsiz.
+         * owner — egasi yoki operator o'zi yozgan javob: AI shu suhbatda biroz jim turadi.
+         */
+        async ingest(acc: IgAccount, m: IncomingMessage): Promise<void> {
+            const text = m.text.trim();
+            if (!text || !m.igsid || !m.mid) return;
+            if (m.from === 'owner') {
+                if (sentByUs.has(echoKey(acc.clinicId, m.igsid, text)) || await deps.store.hasMessage(m.mid)) return;
+                await deps.store.addMessage({ clinicId: acc.clinicId, igsid: m.igsid, direction: 'owner', text, mid: m.mid, at: m.at });
+                return;
+            }
+            await ingestCustomer(acc, { ...m, text });
+        },
+
         /** Imzosi tekshirilgan webhook tanasi */
         async handleWebhook(body: WebhookBody): Promise<void> {
             for (const entry of body.entry ?? []) {

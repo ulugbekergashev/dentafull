@@ -9950,6 +9950,61 @@ if (instagram.cfg) {
     }, { timezone: 'Asia/Tashkent' });
 }
 
+// ─── DentaCRM'ning o'z Instagram'i (sotuv) — SendPulse orqali ─────────────────
+// Meta ilovasisiz: @Instagram SendPulse'ga ulangan, SuperAdmin API kalitini kiritadi.
+// Yozganlarga AI DentaCRM sotuv menejeri sifatida javob beradi; raqam → SuperAdmin > Lidlar.
+const { createSalesInstagram } = require('./instagram/sendpulse');
+const { salesProfile, salesSystemPrompt } = require('./instagram/sales');
+const SALES_PLANS_TTL_MS = 10 * 60 * 1000;
+let salesPlansCache: { at: number; text: string } | null = null;
+const salesInstagram = createSalesInstagram({
+    store: instagram.store,
+    getSetting: getPlatformSetting,
+    setSetting: setPlatformSetting,
+    ai: { chat: aiChat },
+    systemPrompt: salesSystemPrompt,
+    profile: async () => {
+        if (salesPlansCache && Date.now() - salesPlansCache.at < SALES_PLANS_TTL_MS) return salesPlansCache.text;
+        const plans = await prisma.subscriptionPlan.findMany({ select: { name: true, price: true, maxDoctors: true } });
+        salesPlansCache = { at: Date.now(), text: salesProfile(plans) };
+        return salesPlansCache.text;
+    },
+    onLead: async (_id: string, info: { phone: string; name: string; username: string | null; text: string }) => {
+        const since = new Date(Date.now() - INSTAGRAM_LEAD_DEDUP_MS);
+        const duplicate = await prisma.demoRequest.findFirst({ where: { phone: info.phone, source: 'Instagram', createdAt: { gte: since } }, select: { id: true } });
+        if (duplicate) return;
+        const saved = await saveDemoRequest(prisma, {
+            name: info.name.slice(0, 120),
+            phone: info.phone,
+            source: 'Instagram',
+            notes: `Instagram Direct${info.username ? ` (@${info.username})` : ''}: ${info.text.slice(0, 500)}`,
+        });
+        if (!saved.repeat) leadSignals.contactAdded(info.phone);
+    },
+    onLog: async (e: { question: string; reply: string; latencyMs: number }) => {
+        console.log(`[instagram-sales] javob ${e.latencyMs} ms: «${e.question.slice(0, 60)}» → «${e.reply.slice(0, 80)}»`);
+    },
+});
+salesInstagram.start();
+
+app.get('/api/admin/instagram-sales', authenticateToken, requireRole('SUPER_ADMIN'), async (_req: any, res: any) => {
+    res.json(await salesInstagram.status());
+});
+app.put('/api/admin/instagram-sales', authenticateToken, requireRole('SUPER_ADMIN'), async (req: any, res: any) => {
+    try {
+        const { apiKey, autoReply } = req.body || {};
+        if (typeof apiKey === 'string' && apiKey.trim()) await salesInstagram.connect(apiKey);
+        if (typeof autoReply === 'boolean') await salesInstagram.setAutoReply(autoReply);
+        res.json(await salesInstagram.status());
+    } catch (e: any) {
+        res.status(400).json({ error: e?.message || 'SendPulse ulanmadi' });
+    }
+});
+app.delete('/api/admin/instagram-sales', authenticateToken, requireRole('SUPER_ADMIN'), async (_req: any, res: any) => {
+    await salesInstagram.disconnect();
+    res.json(await salesInstagram.status());
+});
+
 // Oldindan ogohlantirish (obuna tugashi, bot o'chgani, ketmagan xabarlar) —
 // har soatda; ish soatlaridan tashqarida o'zi jim turadi (support/proactive.ts).
 cron.schedule('5 * * * *', () => {
