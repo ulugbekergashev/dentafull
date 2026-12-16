@@ -209,6 +209,17 @@ const AppContent: React.FC = () => {
     persistActiveBranchId(id);
     setActiveBranchIdState(id);
   };
+  // Filialga biriktirilgan resepshn: tanlov qulflanadi. Server baribir faqat shu
+  // filial yozuvlarini beradi (applyBranchLock) — bu ekran bilan moslash uchun.
+  const lockedBranchId = useMemo(() => {
+    if (userRole !== UserRole.RECEPTIONIST || !receptionistId) return null;
+    const own = receptionists.find(r => r.id === receptionistId)?.branchId;
+    return own && branches.some(b => b.id === own) ? own : null;
+  }, [userRole, receptionistId, receptionists, branches]);
+  useEffect(() => {
+    if (lockedBranchId && activeBranchId !== lockedBranchId) setActiveBranchId(lockedBranchId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lockedBranchId, activeBranchId]);
   const [searchBarTerm, setSearchBarTerm] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
 
@@ -240,9 +251,13 @@ const AppContent: React.FC = () => {
   //
   // Shifokorlarda qoida yumshoqroq: filiali bo'sh shifokor barcha
   // filiallarda ishlaydi (ko'p klinikalarda shunday).
+  //
+  // Filialsiz (umumiy) bemor, qabul va lid hamma filialda ko'rinadi — bot yoki
+  // saytdan kelganlar shunday tushadi; filial ularni tahrirlaganda o'ziniki bo'ladi.
+  // Pul yozuvlari (to'lov, xarajat, kassa) esa faqat o'z filialiniki.
   const branchScoped = activeBranchId !== null && branches.length > 0;
   const scopedPatients = useMemo(
-    () => branchScoped ? patients.filter(p => p.branchId === activeBranchId) : patients,
+    () => branchScoped ? patients.filter(p => !p.branchId || p.branchId === activeBranchId) : patients,
     [patients, branchScoped, activeBranchId]);
   // "O'chirilgan" bemor bazada arxivda qoladi (tarixi va to'lovlari yo'qolmasin). Bemor tanlanadigan
   // joylarda (qabul, kalendar, navbat, laboratoriya, qidiruv) u chiqmasin — ilgari sahifa
@@ -250,7 +265,7 @@ const AppContent: React.FC = () => {
   // va bemor kartasi to'liq ro'yxatni oladi.
   const activePatients = useMemo(() => scopedPatients.filter(p => p.status !== 'Archived'), [scopedPatients]);
   const scopedAppointments = useMemo(
-    () => branchScoped ? appointments.filter(a => a.branchId === activeBranchId) : appointments,
+    () => branchScoped ? appointments.filter(a => !a.branchId || a.branchId === activeBranchId) : appointments,
     [appointments, branchScoped, activeBranchId]);
   const scopedTransactions = useMemo(
     () => branchScoped ? transactions.filter(t => t.branchId === activeBranchId) : transactions,
@@ -259,8 +274,18 @@ const AppContent: React.FC = () => {
     () => branchScoped ? expenses.filter(e => e.branchId === activeBranchId) : expenses,
     [expenses, branchScoped, activeBranchId]);
   const scopedLeads = useMemo(
-    () => branchScoped ? leads.filter(l => l.branchId === activeBranchId) : leads,
+    () => branchScoped ? leads.filter(l => !l.branchId || l.branchId === activeBranchId) : leads,
     [leads, branchScoped, activeBranchId]);
+  const scopedCashMovements = useMemo(
+    () => branchScoped ? cashMovements.filter(m => m.branchId === activeBranchId) : cashMovements,
+    [cashMovements, branchScoped, activeBranchId]);
+  // Kassa yopilishi har filialda alohida ('' — filiallar yo'q paytdagi umumiy kassa)
+  const cashBranchKey = branchScoped ? (activeBranchId || '') : '';
+  const scopedCashClosures = useMemo(
+    () => branches.length > 0 ? cashClosures.filter(c => (c.branchKey || '') === cashBranchKey) : cashClosures,
+    [cashClosures, branches.length, cashBranchKey]);
+  // "Butun klinika" rejimida filiallar bor bo'lsa kunni yopib bo'lmaydi — qaysi filial kassasi ekanini tanlash kerak
+  const cashCloseBlocked = branches.length > 0 && !branchScoped;
   const scopedDoctors = useMemo(
     () => branchScoped ? doctors.filter(d => !d.branchId || d.branchId === activeBranchId) : doctors,
     [doctors, branchScoped, activeBranchId]);
@@ -721,7 +746,8 @@ const AppContent: React.FC = () => {
     try {
       const closure = await api.cashRegister.close({ ...payload, clinicId });
       setCashClosures(prev => {
-        const rest = prev.filter(c => !(c.date === closure.date && c.shift === closure.shift));
+        const key = closure.branchKey || '';
+        const rest = prev.filter(c => !(c.date === closure.date && c.shift === closure.shift && (c.branchKey || '') === key));
         return [closure, ...rest];
       });
       addToast('success', 'Kun yopildi.');
@@ -736,7 +762,7 @@ const AppContent: React.FC = () => {
   const reopenCashDay = async (date: string, shift?: number) => {
     try {
       await api.cashRegister.reopen(date, shift);
-      setCashClosures(prev => prev.filter(c => !(c.date === date && (!shift || c.shift === shift))));
+      setCashClosures(prev => prev.filter(c => !(c.date === date && (!shift || c.shift === shift) && (c.branchKey || '') === cashBranchKey)));
       addToast('success', 'Kun qayta ochildi.');
     } catch (e: any) {
       console.error('Reopen cash day error:', e);
@@ -1609,6 +1635,7 @@ const AppContent: React.FC = () => {
                 branches={branches}
                 activeBranchId={activeBranchId}
                 onChange={setActiveBranchId}
+                locked={lockedBranchId !== null}
                 variant="sidebar"
               />
             </div>
@@ -1737,6 +1764,7 @@ const AppContent: React.FC = () => {
                   branches={branches}
                   activeBranchId={activeBranchId}
                   onChange={setActiveBranchId}
+                  locked={lockedBranchId !== null}
                 />
               )}
             </div>
@@ -2164,7 +2192,8 @@ const AppContent: React.FC = () => {
                     onDeletePatient={deletePatient}
                     onUpdatePatient={updatePatient}
                     currentClinic={currentClinic}
-                    branches={branches}
+                    // Filialga bog'langan resepshn filialni o'zgartira olmaydi (server ham) — tanlovlar ko'rinmaydi
+                    branches={lockedBranchId ? [] : branches}
                     activeBranchId={activeBranchId}
                   />
                 } />
@@ -2258,10 +2287,11 @@ const AppContent: React.FC = () => {
                     onAddExpense={addExpense}
                     onUpdateExpense={updateExpense}
                     onDeleteExpense={deleteExpense}
-                    closures={cashClosures}
-                    movements={cashMovements}
-                    onCloseDay={closeCashDay}
-                    onReopenDay={reopenCashDay}
+                    closures={scopedCashClosures}
+                    movements={scopedCashMovements}
+                    onCloseDay={cashCloseBlocked ? undefined : closeCashDay}
+                    onReopenDay={cashCloseBlocked ? undefined : reopenCashDay}
+                    cashCloseHint={cashCloseBlocked ? t('cashbook.pickBranchToClose') : undefined}
                     onAddCashMovement={addCashMovement}
                     onDeleteCashMovement={deleteCashMovement}
                     onUpdateTransaction={updateTransaction}

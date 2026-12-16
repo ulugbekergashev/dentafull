@@ -77,7 +77,8 @@ export const StaffProfile: React.FC<StaffProfileProps> = (props) => {
    const statusLabel = active ? t('settings.staff.statusActive') : kind === 'labTech' ? 'Faol emas' : t('settings.staff.statusVoc');
    const name = doctor ? `Dr. ${fullName(doctor)}` : fullName(person);
    const position = doctor ? doctor.specialty : tech ? tech.specialty : 'Qabulxona';
-   const branchName = doctor?.branchId ? branches.find(b => b.id === doctor.branchId)?.name : undefined;
+   const staffBranchId = doctor?.branchId || receptionist?.branchId;
+   const branchName = staffBranchId ? branches.find(b => b.id === staffBranchId)?.name : undefined;
    const doctorApptIds = doctor ? new Set(appointments.filter(a => a.doctorId === doctor.id).map(a => a.id)) : null;
    const doctorReviews = doctorApptIds ? reviews.filter(r => doctorApptIds.has(r.appointmentId)) : [];
    const rating = doctorReviews.length ? doctorReviews.reduce((s, r) => s + r.rating, 0) / doctorReviews.length : 0;
@@ -199,7 +200,7 @@ export const StaffProfile: React.FC<StaffProfileProps> = (props) => {
                   {doctor?.secondaryPhone && infoRow(Phone, "Qo'shimcha", doctor.secondaryPhone)}
                   {infoRow(Briefcase, 'Lavozim', position)}
                   {infoRow(KeyRound, 'Login', person.username)}
-                  {doctor && branches.length > 0 && infoRow(MapPin, 'Filial', branchName || 'Barcha filiallar')}
+                  {(doctor || receptionist) && branches.length > 0 && infoRow(MapPin, 'Filial', branchName || 'Barcha filiallar')}
                   {hours && infoRow(Clock, 'Ish vaqti', `${hh(hours.start)}–${hh(hours.end)}${hours.custom ? '' : ' · klinika'}`)}
                </div>
             </Card>

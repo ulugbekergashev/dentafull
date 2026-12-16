@@ -287,23 +287,25 @@ class BotManager {
             bot.hears(BTN.myTomorrow, doctorSchedule(1));
 
             // 4.1 Klinika jadvali va kassa — resepshn va rahbar
+            // Filialga bog'langan resepshn faqat o'z filialini ko'radi (ilovadagi kabi); rahbar — butun klinikani
             const staffClinicId = async (chatId: string) => {
                 const roles = await this.rolesFor(chatId, token);
-                return { roles, clinicId: roles.owner?.id || roles.receptionist?.clinicId || null };
+                const branchId = roles.owner ? null : ((roles.receptionist as any)?.branchId ?? null);
+                return { roles, clinicId: roles.owner?.id || roles.receptionist?.clinicId || null, branchId };
             };
             const clinicSchedule = (offsetDays: number) => async (ctx: any) => {
-                const { roles, clinicId } = await staffClinicId(String(ctx.chat.id));
+                const { roles, clinicId, branchId } = await staffClinicId(String(ctx.chat.id));
                 if (!clinicId) return ctx.reply("❌ Kechirasiz, huquqingiz yo'q.", { reply_markup: this.menuMarkup(roles) });
-                const schedule = await this.generateClinicSchedule(clinicId, tashkentDateStr(offsetDays));
+                const schedule = await this.generateClinicSchedule(clinicId, tashkentDateStr(offsetDays), branchId);
                 ctx.reply(schedule, { parse_mode: 'Markdown', reply_markup: this.menuMarkup(roles) });
             };
             bot.hears(BTN.clinicToday, clinicSchedule(0));
             bot.hears(BTN.clinicTomorrow, clinicSchedule(1));
 
             bot.hears(BTN.cash, async (ctx) => {
-                const { roles, clinicId } = await staffClinicId(String(ctx.chat.id));
+                const { roles, clinicId, branchId } = await staffClinicId(String(ctx.chat.id));
                 if (!clinicId) return ctx.reply("❌ Kechirasiz, huquqingiz yo'q.", { reply_markup: this.menuMarkup(roles) });
-                const cashReport = await this.generateClinicCashReport(clinicId);
+                const cashReport = await this.generateClinicCashReport(clinicId, branchId);
                 ctx.reply(cashReport, { parse_mode: 'HTML', reply_markup: this.menuMarkup(roles) });
             });
 
@@ -729,6 +731,9 @@ class BotManager {
                             doctorId: doctor.id,
                             doctorName: `Dr. ${doctor.firstName} ${doctor.lastName}`,
                             clinicId: patient.clinicId,
+                            // Qabul shifokor ishlaydigan filialga tushadi; filialsiz shifokorda — bemorning filialiga
+                            // (aks holda boshqa filial bemorining qabuli hamma filialga "umumiy" bo'lib ko'rinardi)
+                            branchId: (doctor as any).branchId ?? (patient as any).branchId ?? null,
                             date: dateStr,
                             time: timeStr,
                             duration: 30,
@@ -740,6 +745,12 @@ class BotManager {
                             bookedAt: null,
                         }
                     });
+
+                    // Filialsiz bemor birinchi qabuli bo'lgan filialniki bo'ladi
+                    if (!(patient as any).branchId && (doctor as any).branchId) {
+                        await prisma.patient.update({ where: { id: patient.id }, data: { branchId: (doctor as any).branchId } })
+                            .catch((e: any) => console.error('Bemor filialini belgilab bo\'lmadi:', e?.message || e));
+                    }
 
                     // Bemor o'zi yozildi — jadvalda kutilmagan odam paydo bo'lmasin
                     await notif.botAppointment(newAppointment);
@@ -1187,13 +1198,15 @@ class BotManager {
     /**
      * Generate today's appointment schedule for a clinic
      */
-    public async generateClinicSchedule(clinicId: string, date: string = tashkentDateStr(0)): Promise<string> {
+    /** branchId berilsa — shu filial va filialsiz (umumiy) qabullar */
+    public async generateClinicSchedule(clinicId: string, date: string = tashkentDateStr(0), branchId: string | null = null): Promise<string> {
         const isToday = date === tashkentDateStr(0);
         const appointments = await prisma.appointment.findMany({
             where: {
                 clinicId: clinicId,
                 date,
-                status: { notIn: ['Cancelled'] }
+                status: { notIn: ['Cancelled'] },
+                ...(branchId ? { OR: [{ branchId }, { branchId: null }] } : {}),
             },
             include: {
                 patient: true,
@@ -1227,10 +1240,11 @@ class BotManager {
      * Bugungi kassa (HTML). Ilgari bu yerda to'lanmagan (qarzga yozilgan) to'lovlar
      * ham "tushum" ga qo'shilardi — endi Moliya va hisobot bilan bir xil hisob.
      */
-    public async generateClinicCashReport(clinicId: string): Promise<string> {
+    public async generateClinicCashReport(clinicId: string, branchId: string | null = null): Promise<string> {
         const clinic = await prisma.clinic.findUnique({ where: { id: clinicId }, select: { id: true, name: true } });
         if (!clinic) return "Klinika topilmadi.";
-        return (await buildReportScreen(clinic, 'd0', 'cash', '')).text;
+        // Filialga bog'langan resepshn — faqat o'z filiali kassasi
+        return (await buildReportScreen(clinic, 'd0', 'cash', branchId || '')).text;
     }
 
     /**

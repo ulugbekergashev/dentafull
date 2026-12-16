@@ -47,7 +47,7 @@ interface StaffRow {
 }
 
 export const StaffManagement: React.FC<StaffManagementProps> = (props) => {
-   const { doctors, receptionists = [], labTechnicians = [], branches = [], onUpdateDoctor } = props;
+   const { doctors, receptionists = [], labTechnicians = [], branches = [], onUpdateDoctor, onUpdateReceptionist } = props;
    const { t } = useLanguage();
    const navigate = useNavigate();
    const editors = useStaffEditors(props);
@@ -79,7 +79,7 @@ export const StaffManagement: React.FC<StaffManagementProps> = (props) => {
       avatarClass: 'bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400',
       phone: rec.phone, position: 'Qabulxona', active: rec.status === 'Active',
       statusLabel: rec.status === 'Active' ? t('settings.staff.statusActive') : t('settings.staff.statusVoc'),
-      salary: '—', edit: () => editors.openReceptionist(rec), remove: () => editors.askDeleteReceptionist(rec),
+      salary: '—', branchId: rec.branchId, edit: () => editors.openReceptionist(rec), remove: () => editors.askDeleteReceptionist(rec),
    }));
 
    const techRows: StaffRow[] = labTechnicians.map(tech => ({
@@ -184,6 +184,13 @@ export const StaffManagement: React.FC<StaffManagementProps> = (props) => {
                               <td className="px-3 py-3">
                                  {row.kind === 'doctor' ? (
                                     <select value={row.branchId || ''} disabled={!canEdit} onChange={(e) => onUpdateDoctor(row.id, { branchId: e.target.value || null })} title={t('branches.doctorBranch')}
+                                       className="h-8 max-w-[160px] rounded-md border border-gray-200 dark:border-gray-700 bg-transparent text-xs text-gray-600 dark:text-gray-300 px-2 focus:ring-2 focus:ring-primary-500">
+                                       <option value="">{t('branches.doctorAllBranches')}</option>
+                                       {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                                    </select>
+                                 ) : row.kind === 'receptionist' ? (
+                                    // Resepshn filiali — faqat klinika egasi o'zgartiradi (bog'langan resepshn shu filialdan chiqa olmaydi)
+                                    <select value={row.branchId || ''} disabled={!perms.owner || !onUpdateReceptionist} onChange={(e) => onUpdateReceptionist?.(row.id, { branchId: e.target.value || null })} title={t('branches.receptionistHint')}
                                        className="h-8 max-w-[160px] rounded-md border border-gray-200 dark:border-gray-700 bg-transparent text-xs text-gray-600 dark:text-gray-300 px-2 focus:ring-2 focus:ring-primary-500">
                                        <option value="">{t('branches.doctorAllBranches')}</option>
                                        {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}

@@ -78,6 +78,8 @@ export interface Receptionist {
   password?: string;
   status: 'Active' | 'Inactive';
   clinicId: string;
+  /** Bog'langan filial: faqat shu filialni ko'radi (server majburlaydi). Bo'sh — barcha filiallar */
+  branchId?: string | null;
 }
 
 export interface Patient {
@@ -188,6 +190,8 @@ export interface Expense {
 export interface CashRegisterDay {
   id: string;
   clinicId: string;
+  /** Filial kassasi: filial id'si yoki '' (filiallarsiz klinika) */
+  branchKey?: string;
   date: string;
   shift: number;           // bitta smenali klinikada har doim 1
   shiftStart?: string | null;
@@ -223,6 +227,8 @@ export const CASH_MOVEMENT_LABELS: Record<CashMovementType, string> = {
 export interface CashMovement {
   id: string;
   clinicId: string;
+  /** Qaysi filial kassasi (null — filiallarsiz yoki umumiy) */
+  branchId?: string | null;
   date: string;
   type: CashMovementType;
   amount: number;

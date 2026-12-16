@@ -59,8 +59,15 @@ model Receptionist {
   /// Resepshnni Telegram botiga ulash uchun. botManager kontakt ulash oqimida
   /// yozadi, notifyReceptionists esa shu bo'yicha xabar yuboradi.
   telegramChatId String?
+  /// Resepshn qaysi filialga bog'langan. To'ldirilgan bo'lsa — faqat shu
+  /// filialni ko'radi va shu filialga yozadi (server majburlaydi, sarlavhadagi
+  /// tanlagich qulflanadi). Bo'sh — barcha filiallar (masalan, katta resepshn).
+  branchId       String?
+  branch         Branch?   @relation(fields: [branchId], references: [id], onDelete: SetNull)
   clinic         Clinic    @relation(fields: [clinicId], references: [id])
   expenses       Expense[]
+
+  @@index([branchId])
 }
 
 model Patient {
@@ -421,6 +428,7 @@ model Branch {
   createdAt    DateTime      @default(now())
   clinic       Clinic        @relation(fields: [clinicId], references: [id])
   doctors      Doctor[]
+  receptionists Receptionist[]
   patients     Patient[]
   appointments Appointment[]
   transactions Transaction[]
@@ -435,6 +443,9 @@ model Branch {
 model CashRegisterDay {
   id            String   @id @default(uuid())
   clinicId      String
+  /// Filial kassasi: filial id'si yoki '' (filiallar yo'q / umumiy kassa).
+  /// null emas, chunki Postgres unique indeksida null'lar bir-biriga teng sanalmaydi.
+  branchKey     String   @default("")
   date          String
   /// Smena raqami. Bitta smenali klinikada har doim 1.
   shift         Int      @default(1)
@@ -464,7 +475,7 @@ model CashRegisterDay {
   closedAt      DateTime @default(now())
   clinic        Clinic   @relation(fields: [clinicId], references: [id])
 
-  @@unique([clinicId, date, shift])
+  @@unique([clinicId, branchKey, date, shift])
   @@index([clinicId])
 }
 
@@ -487,10 +498,13 @@ model CashMovement {
   transactionId String?
   createdByName String?
   createdAt     DateTime @default(now())
+  /// Qaysi filial kassasi (null — filiallar yo'q yoki umumiy)
+  branchId      String?
   clinic        Clinic   @relation(fields: [clinicId], references: [id])
 
   @@index([clinicId])
   @@index([date])
+  @@index([branchId])
 }
 
 /// Kassa yozuvlariga qilingan o'zgarishlar izi.
@@ -509,6 +523,8 @@ model CashAuditLog {
   afterClose Boolean  @default(false)
   byName     String?
   byRole     String?
+  /// Qaysi filial kassasi (null — filiallar yo'q yoki umumiy)
+  branchId   String?
   createdAt  DateTime @default(now())
   clinic     Clinic   @relation(fields: [clinicId], references: [id])
 

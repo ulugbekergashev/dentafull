@@ -82,6 +82,8 @@ interface CashBookProps {
     maxDiscountPercent?: number;
     onCloseDay?: (payload: CashCloseArgs) => Promise<any>;
     onReopenDay?: (date: string, shift?: number) => Promise<void>;
+    /** Kunni yopish tugmasi o'rniga ko'rsatiladigan izoh (masalan, filial tanlanmagan) */
+    closeHint?: string;
     /** Moliya bo'limi ichida tab sifatida ochilganda — o'z sarlavhasini ko'rsatmaydi */
     embedded?: boolean;
     // Kassaga pul kiritish / chiqarish
@@ -519,7 +521,7 @@ const ClosureBanner: React.FC<{
 
 export const CashBook: React.FC<CashBookProps> = ({
     transactions, expenses, doctors, currentClinic, onPatientClick,
-    closures = [], canReopen = false, canWaive = false, onCloseDay, onReopenDay, embedded = false,
+    closures = [], canReopen = false, canWaive = false, onCloseDay, onReopenDay, closeHint, embedded = false,
     canCollect = true, canEditPayment = true, canBackdate = true, showExpenses = true, canExport = true, maxDiscountPercent = 100,
     patients = [], appointments = [], services = [], clinicId = '', onAddTransaction, onAddExpense,
     movements = [], onAddCashMovement, onDeleteCashMovement,
@@ -1060,6 +1062,11 @@ export const CashBook: React.FC<CashBookProps> = ({
                         <Button onClick={openCloseModal} className="h-9">
                             <Lock className="w-4 h-4 mr-2" /> {t('auto.Kunni yopish')}
                         </Button>
+                    )}
+                    {view === 'day' && !onCloseDay && closeHint && (
+                        <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-medium bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-300">
+                            <Lock className="w-3.5 h-3.5" /> {closeHint}
+                        </span>
                     )}
                 </div>
             </div>

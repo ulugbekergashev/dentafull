@@ -111,6 +111,8 @@ export const Patients: React.FC<PatientsProps> = ({
   // Filialga biriktirish — bitta bemor uchun, biriktirish oynasida.
   const [assignBranchId, setAssignBranchId] = useState('');
   const hasBranches = branches.length > 0;
+  // Bemorni boshqa filialga ko'chirish — faqat klinika egasi (server ham shuni tekshiradi)
+  const canMoveBranch = hasBranches && perms.owner;
 
   // Filter state
   const [searchTerm, setSearchTerm] = useState('');
@@ -286,7 +288,7 @@ export const Patients: React.FC<PatientsProps> = ({
         doctorName: doctor ? `${doctor.lastName} ${doctor.firstName}` : undefined,
         // Filialni faqat filiallar mavjud bo'lsa yuboramiz — aks holda
         // filialsiz klinikada har tahrir bekorga branchId yozardi.
-        ...(hasBranches ? { branchId: assignBranchId || null } : {}),
+        ...(canMoveBranch ? { branchId: assignBranchId || null } : {}),
       });
       setIsAssignModalOpen(false);
     } catch {
@@ -729,7 +731,7 @@ export const Patients: React.FC<PatientsProps> = ({
       </Card>
 
       {/* Doctor Assignment Modal */}
-      <Modal isOpen={isAssignModalOpen} onClose={() => setIsAssignModalOpen(false)} title={hasBranches ? t('branches.assignTitle') : "Doktorga Biriktirish"}>
+      <Modal isOpen={isAssignModalOpen} onClose={() => setIsAssignModalOpen(false)} title={canMoveBranch ? t('branches.assignTitle') : "Doktorga Biriktirish"}>
         {selectedPatient && (
           <div className="space-y-4">
             <div className="flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg">
@@ -756,7 +758,7 @@ export const Patients: React.FC<PatientsProps> = ({
               </select>
             </div>
 
-            {hasBranches && (
+            {canMoveBranch && (
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{t('branches.pick')}</label>
                 <select

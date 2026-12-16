@@ -56,6 +56,8 @@ interface FinanceHubProps {
     movements?: CashMovement[];
     onCloseDay?: (payload: CashCloseArgs) => Promise<any>;
     onReopenDay?: (date: string, shift?: number) => Promise<void>;
+    /** Kunni yopib bo'lmaganda sababi (masalan, filial tanlanmagan) */
+    cashCloseHint?: string;
     onAddCashMovement?: (data: Omit<CashMovement, 'id' | 'clinicId' | 'createdAt' | 'createdByName'>) => Promise<any>;
     onDeleteCashMovement?: (id: string) => Promise<void>;
     onUpdateTransaction?: (id: string, data: Partial<Transaction>) => Promise<void>;
@@ -144,6 +146,7 @@ export const FinanceHub: React.FC<FinanceHubProps> = (props) => {
                     maxDiscountPercent={perms.limit('money', 'discount')}
                     onCloseDay={perms.flag('finance', 'closeday') ? props.onCloseDay : undefined}
                     onReopenDay={props.onReopenDay}
+                    closeHint={perms.flag('finance', 'closeday') ? props.cashCloseHint : undefined}
                     patients={props.patients}
                     appointments={props.appointments}
                     services={props.services}

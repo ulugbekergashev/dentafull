@@ -9,6 +9,9 @@ process.on('unhandledRejection', (reason, promise) => {
 
 import express from 'express';
 const app = express();
+// Yo'llar katta-kichik harfni farqlaydi: aks holda /API/ai/ask marshrutga yetib borib,
+// originalUrl bo'yicha qilinadigan rol/filial tekshiruvlarini chetlab o'tardi.
+app.set('case sensitive routing', true);
 const PORT = process.env.PORT || 3001;
 
 // IMMEDIATE HEALTH CHECK
@@ -98,6 +101,7 @@ const { botManager } = require('./botManager');
 const { smsService, normalizeUzPhone } = require('./smsService');
 const dhp = require('./dhp');
 import { makePermChecker, PermChecker } from './permissions';
+import { pinClinicFields, clinicRecordForbids, createPrismaGuardDb } from './shared/clinicGuard';
 const notif = require('./notifications');
 const doctorAlerts = require('./doctorAlerts');
 const { saveDemoRequest, earlierApplications } = require('./demoRequests');
@@ -324,14 +328,47 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
             console.warn('Token yangilashda xatolik (so\'rov davom etadi):', renewError);
         }
 
-        // Multi-tenant himoya: oddiy rol uchun body'dagi clinicId majburan o'z klinikasiga tenglashtiriladi.
-        // Bu boshqa klinika nomidan yozuv yaratish/o'zgartirishni bloklaydi. SUPER_ADMIN bundan mustasno.
-        if (user?.role !== 'SUPER_ADMIN' && user?.clinicId && req.body && typeof req.body === 'object' && 'clinicId' in req.body) {
-            (req.body as any).clinicId = user.clinicId;
-        }
         // So'rov ichidagi barcha bazaga yozish shu xodim nomidan jurnalga tushadi (backend/audit.ts)
-        runWithActor(user, () => next());
+        const proceed = () => runWithActor(user, () => next());
+        // Tekshiruvlar tugagach proceed() alohida chaqiriladi: marshrut ichidagi xato
+        // bu yerdagi catch'ga tushib, ikkinchi javob yuborishga urinmasligi uchun.
+        const guard = async (): Promise<boolean> => {
+            // Multi-tenant himoya: oddiy rol so'rovidagi clinicId (body va ?clinicId=) o'z klinikasiga
+            // tenglashtiriladi, boshqa klinika yozuviga id/patientId bo'yicha tegish rad etiladi.
+            const foreignClinic = await enforceClinicBoundary(req, user);
+            if (foreignClinic) { res.status(403).json({ error: foreignClinic }); return false; }
+            // Filialga bog'langan resepshn: filial har so'rovda bazadan olinadi (token emas) —
+            // egasi xodimni boshqa filialga o'tkazsa, darhol kuchga kiradi.
+            if (user?.role === 'RECEPTIONIST' && user?.receptionistId) {
+                const lockError = await applyBranchLock(req, user);
+                if (lockError) { res.status(lockError.status).json({ error: lockError.error }); return false; }
+                const forbidden = branchLockForbids(req);
+                if (forbidden) { res.status(403).json({ error: forbidden }); return false; }
+                const foreign = await branchRecordForbids(req);
+                if (foreign) { res.status(403).json({ error: foreign }); return false; }
+            }
+            return true;
+        };
+        guard().then((ok) => { if (ok) proceed(); }, (guardError) => {
+            console.error("So'rov ruxsatini tekshirishda xato:", guardError);
+            if (!res.headersSent) res.status(500).json({ error: "Ruxsatni tekshirib bo'lmadi" });
+        });
     });
+};
+
+// ─── Klinika chegarasi (backend/shared/clinicGuard.ts) ──────────────────────
+const clinicGuardDb = createPrismaGuardDb(prisma, require('@prisma/client').Prisma.dmmf.datamodel.models);
+/**
+ * Oddiy xodim so'rovidagi clinicId tokendagi klinikaga almashtiriladi va boshqa klinika
+ * yozuviga (id yoki patientId bo'yicha) tegish rad etiladi. SUPER_ADMIN mustasno.
+ */
+const enforceClinicBoundary = async (req: express.Request, user: any): Promise<string | null> => {
+    const pinned = pinClinicFields(user, req.body, req.query);
+    if (pinned.body) req.body = pinned.body;
+    // Express 5'da req.query har murojaatda qayta o'qiladigan getter — tuzatilgan nusxa
+    // so'rovning o'z xususiyati qilib qo'yiladi.
+    if (pinned.query) Object.defineProperty(req, 'query', { value: pinned.query, writable: true, configurable: true, enumerable: true });
+    return clinicRecordForbids(user, branchGuardPath(req), req.query, req.body, clinicGuardDb);
 };
 
 // Ilova sessiyani yopishdan oldin yuboradigan hisobot (services/sessionReport.ts).
@@ -470,6 +507,8 @@ app.use((req: any, res: any, next: any) => {
 // Filial klinikaga tegishli va o'chirilmagan bo'lishi shart — aks holda null.
 // Begona klinika filialiga yozuv biriktirib bo'lmaydi.
 const resolveBranchId = async (req: any, clinicId: string | null): Promise<string | null> => {
+    // Filialga bog'langan xodim boshqa filialga yoza olmaydi (applyBranchLock)
+    if (req.branchLock) return req.branchLock;
     // Mijoz body'da branchId ni ATAYLAB yuborgan bo'lsa — hatto bo'sh qiymat
     // bo'lsa ham — o'sha hal qiladi. Aks holda sarlavhadagi tanlov ishlatiladi.
     // Busiz "Filialsiz" deb tanlangan yangi bemor baribir sarlavhadagi
@@ -483,6 +522,177 @@ const resolveBranchId = async (req: any, clinicId: string | null): Promise<strin
     });
     return branch?.id ?? null;
 };
+
+/**
+ * Filialga bog'langan resepshn (Receptionist.branchId). Ilgari filial faqat
+ * ekrandagi tanlov edi: resepshn tanlagichni "Butun klinika"ga o'tkazib, boshqa
+ * filialning qabullari, kassasi va bemorlarini ko'rardi, server esa so'ralgan
+ * hamma narsani berardi. Endi cheklov serverda:
+ *   - req.branchLock — ro'yxatlar (branchListScope) shu filial bilan toraytiriladi;
+ *   - X-Branch-Id sarlavhasi va body.branchId majburan shu filialga tenglanadi,
+ *     ya'ni yangi bemor/qabul/to'lov/xarajat/lid faqat o'z filialiga yoziladi.
+ * Filial o'chirilgan yoki begona bo'lsa — so'rov 403 bilan to'xtaydi (cheklov ochilib ketmaydi).
+ */
+const applyBranchLock = async (req: any, user: any): Promise<{ status: number; error: string } | null> => {
+    const rec = await prisma.receptionist.findUnique({
+        where: { id: String(user.receptionistId) },
+        select: { branchId: true, branch: { select: { status: true, clinicId: true } } },
+    });
+    if (!rec) return { status: 401, error: 'Xodim topilmadi' };
+    if (!rec.branchId) return null; // filialga bog'lanmagan — barcha filiallar
+    // Bog'langan filial yaroqsiz (o'chirilgan/begona) — cheklovni olib tashlamaymiz, yopamiz:
+    // aks holda resepshn jimgina butun klinikani ko'radigan bo'lib qolardi.
+    if (rec.branch?.status !== 'Active' || rec.branch.clinicId !== user.clinicId) {
+        return { status: 403, error: "Biriktirilgan filial topilmadi — klinika egasiga murojaat qiling" };
+    }
+    const lock = rec.branchId;
+    req.branchLock = lock;
+    req.headers['x-branch-id'] = lock;
+    if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        && Object.prototype.hasOwnProperty.call(req.body, 'branchId')) {
+        // Yaratishda — o'z filiali; tahrirlashda filial umuman o'zgarmaydi (aks holda
+        // boshqa filial bemori/to'lovini id bo'yicha o'z filialiga tortib olish mumkin edi)
+        if (req.method === 'POST') req.body.branchId = lock;
+        else delete req.body.branchId;
+    }
+    return null;
+};
+
+/**
+ * Bog'langan resepshnga yopiq so'rovlar (null — ruxsat). Bu joylar filialni hali
+ * bilmaydi yoki cheklovdan chiqish yo'li bo'ladi:
+ *   - xodim qo'shish/tahrirlash: filialsiz shifokor/resepshn akkaunti yaratib yoki
+ *     hamkasb parolini almashtirib, uning nomidan butun klinikani ko'rish mumkin edi;
+ *   - DentaAI: vositalari butun klinika bo'yicha qidiradi;
+ *   - ommaviy xabarlar: auditoriya butun klinika bemorlaridan yig'iladi.
+ */
+/**
+ * So'rov yo'li Express marshrutni qaysi yo'l bilan moslagan bo'lsa, xuddi shu (req.path parseurl orqali):
+ * originalUrl'ga tayanilsa, "GET http://host/api/..." ko'rinishidagi so'rov regexdan o'tib ketardi.
+ */
+const branchGuardPath = (req: any): string => String((req.baseUrl || '') + (req.path || ''));
+
+const branchLockForbids = (req: any): string | null => {
+    const path = branchGuardPath(req).toLowerCase();
+    if (/^\/api\/(doctors|receptionists|lab-technicians)(\/|$)/.test(path) && req.method !== 'GET') {
+        return "Xodimlarni faqat klinika egasi qo'shadi va tahrirlaydi";
+    }
+    if (/^\/api\/ai(\/|$)/.test(path) && !/^\/api\/ai\/status\/?$/.test(path)) {
+        return 'DentaAI filialga biriktirilgan xodimga hozircha yopiq';
+    }
+    if (/^\/api\/messages(\/|$)/.test(path)) {
+        return 'Ommaviy xabarlar filialga biriktirilgan xodimga yopiq';
+    }
+    return null;
+};
+
+/**
+ * Ro'yxat so'rovlari uchun shart: bog'langan xodimga faqat o'z filiali yozuvlari.
+ * shared — filialsiz (null) yozuvlar ham ko'rinadi: bot yoki sayt orqali kelgan bemor, qabul va
+ * lidlar hamma filialga chiqadi, birinchi ishlagan filial o'ziga oladi (claimSharedBranch).
+ * Pul yozuvlari (to'lov, xarajat, kassa) uchun shared yo'q — ular faqat o'z filialiniki.
+ */
+const branchListScope = (req: any, opts: { shared?: boolean } = {}): any => {
+    if (!req.branchLock) return {};
+    return opts.shared
+        ? { AND: [{ OR: [{ branchId: req.branchLock }, { branchId: null }] }] }
+        : { branchId: req.branchLock };
+};
+
+/** Bog'langan resepshn filialsiz yozuvni tahrirlasa — yozuv uning filialiga o'tadi */
+const claimSharedBranch = (req: any, existingBranchId: string | null | undefined, data: any): void => {
+    if (req.branchLock && !existingBranchId) data.branchId = req.branchLock;
+};
+
+/**
+ * Filialsiz qabulni olish — faqat bemori filialsiz yoki shu filialniki bo'lsa. Aks holda boshqa filial
+ * bemorining umumiy qabulini (filialsiz shifokorga bot orqali yozilgan) "notes" ni tahrirlab olib,
+ * shu orqali bemorning butun kartasiga kirish mumkin bo'lardi (branchCanSeePatient qabulga qaraydi).
+ */
+const claimSharedAppointment = async (req: any, appt: { branchId: string | null; patientId: string | null } | null, data: any): Promise<void> => {
+    if (!req.branchLock || !appt || appt.branchId) return;
+    const patient = appt.patientId
+        ? await prisma.patient.findUnique({ where: { id: appt.patientId }, select: { branchId: true } })
+        : null;
+    if (!patient?.branchId || patient.branchId === req.branchLock) data.branchId = req.branchLock;
+};
+
+/**
+ * Bog'langan resepshn shu bemorni ocha oladimi: o'z filiali bemori, filialsiz bemor yoki
+ * shu filialda qabulga yozilgan bemor (bemor bir filialda ro'yxatdan o'tib, boshqasida
+ * davolanishi mumkin). Bemor topilmasa true — marshrutning o'zi 404 qaytaradi.
+ */
+const branchCanSeePatient = async (lock: string, patientId: string): Promise<boolean> => {
+    const patient = await prisma.patient.findUnique({ where: { id: patientId }, select: { branchId: true } });
+    if (!patient || !patient.branchId || patient.branchId === lock) return true;
+    const visit = await prisma.appointment.findFirst({ where: { patientId, branchId: lock }, select: { id: true } });
+    return !!visit;
+};
+
+/** /api/<resurs>/:id — yozuvning o'z filiali bor jadvallar (shared: filialsiz yozuv umumiy) */
+const BRANCH_OWNED_RESOURCES: Record<string, { model: string; shared: boolean }> = {
+    appointments: { model: 'appointment', shared: true },
+    leads: { model: 'lead', shared: true },
+    transactions: { model: 'transaction', shared: false },
+    expenses: { model: 'expense', shared: false },
+    'cash-movements': { model: 'cashMovement', shared: false },
+};
+/** /api/<resurs>/:id — bemorga tegishli yozuvlar: ruxsat bemor orqali tekshiriladi */
+const PATIENT_OWNED_RESOURCES: Record<string, string> = {
+    photos: 'patientPhoto',
+    diagnoses: 'patientDiagnosis',
+    'lab-orders': 'labOrder',
+    recalls: 'recall',
+    installments: 'installmentPlan',
+};
+/** Id emas, oddiy so'z bo'lgan yo'l bo'laklari (/api/patients/import va h.k.) */
+const BRANCH_GUARD_NON_IDS = new Set(['assign-branch', 'lookup', 'api-key']);
+
+const BRANCH_FOREIGN_RECORD = 'Bu yozuv boshqa filialga tegishli';
+
+/**
+ * Bog'langan resepshn boshqa filial yozuvini id bo'yicha ocha, o'zgartira yoki o'chira olmaydi.
+ * Ro'yxatlar branchListScope bilan torayadi; bu esa to'g'ridan-to'g'ri havola va id bo'yicha
+ * so'rovlarni yopadi: /api/patients/:id(/...), /api/transactions/:id va hokazo, hamda
+ * so'rov yoki body'dagi patientId (yangi qabul, eslatma, reja va h.k.).
+ */
+const branchRecordForbids = async (req: any): Promise<string | null> => {
+    const lock = req.branchLock;
+    if (!lock) return null;
+    const rawPath = branchGuardPath(req);
+    const m = rawPath.match(/^\/api\/([A-Za-z-]+)\/([^/]+)/);
+    if (m) {
+        const resource = m[1].toLowerCase();
+        let id = m[2];
+        try { id = decodeURIComponent(id); } catch { /* buzuq kodlash — o'zicha qoladi */ }
+        if (!BRANCH_GUARD_NON_IDS.has(id.toLowerCase())) {
+            if (resource === 'patients') {
+                if (!(await branchCanSeePatient(lock, id))) return BRANCH_FOREIGN_RECORD;
+            } else if (BRANCH_OWNED_RESOURCES[resource]) {
+                const { model, shared } = BRANCH_OWNED_RESOURCES[resource];
+                const rec = await (prisma as any)[model].findUnique({ where: { id }, select: { branchId: true } });
+                if (rec && rec.branchId !== lock && !(shared && !rec.branchId)) return BRANCH_FOREIGN_RECORD;
+            } else if (PATIENT_OWNED_RESOURCES[resource]) {
+                const rec = await (prisma as any)[PATIENT_OWNED_RESOURCES[resource]].findUnique({ where: { id }, select: { patientId: true } });
+                if (rec?.patientId && !(await branchCanSeePatient(lock, rec.patientId))) return BRANCH_FOREIGN_RECORD;
+            }
+        }
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    // sourceId — kartalarni birlashtirishda qo'shiladigan bemor (/api/patients/:id/merge)
+    const patientIds = [req.query?.patientId, body.patientId, /^\/api\/patients\/[^/]+\/merge\/?$/i.test(rawPath) ? body.sourceId : undefined]
+        .filter((v): v is string => typeof v === 'string' && v.length > 0);
+    for (const pid of new Set(patientIds)) {
+        if (!(await branchCanSeePatient(lock, pid))) return BRANCH_FOREIGN_RECORD;
+    }
+    return null;
+};
+
+
+/** Xodimning filialini faqat klinika egasi belgilaydi — aks holda bog'langan
+ *  resepshn o'zini (yoki hamkasbini) "barcha filiallar"ga chiqarib olardi. */
+const canAssignStaffBranch = (req: any): boolean =>
+    ['CLINIC_ADMIN', 'SUPER_ADMIN'].includes(req.user?.role);
 
 // Faqat ko'rsatilgan rollar uchun ruxsat beruvchi middleware.
 const requireRole = (...roles: string[]) => {
@@ -1863,7 +2073,7 @@ app.get('/api/patients', authenticateToken, async (req, res) => {
         }
 
         const user = (req as any).user;
-        const whereClause: any = { clinicId: clinicId as string };
+        const whereClause: any = { clinicId: clinicId as string, ...branchListScope(req, { shared: true }) };
         if (user?.role === 'DOCTOR' && user?.doctorId) {
             // Klinika "shifokor hammani ko'rsin" deb sozlagan bo'lsa, cheklov qo'yilmaydi.
             if (!(await doctorSeesAllPatients(clinicId as string))) {
@@ -2060,6 +2270,9 @@ app.get('/api/patients/:id', authenticateToken, async (req, res) => {
 app.post('/api/patients/assign-branch', authenticateToken, async (req, res) => {
     try {
         if (!(await allow(req, res, p => p.can('patients', 'card', 'edit'), "bemor kartasini tahrirlash"))) return;
+        // Bemorni filiallar orasida ko'chirish — faqat klinika egasi: aks holda resepshn
+        // boshqa filial bemorlarini o'ziga tortib olishi (yoki o'zinikini yashirishi) mumkin edi
+        if (!canAssignStaffBranch(req)) return res.status(403).json({ error: 'Bemorlarni filialga faqat klinika egasi biriktiradi' });
         const clinicId = getScopedClinicId(req);
         if (!clinicId) return res.status(400).json({ error: 'clinicId is required' });
 
@@ -2138,10 +2351,16 @@ app.put('/api/patients/:id', authenticateToken, async (req, res) => {
         if (regionCode !== undefined || districtCode !== undefined) Object.assign(updateData, normalizeRegion(regionCode, districtCode));
         // Filialni o'zgartirish faqat aniq so'ralganda (body), sarlavhadan emas:
         // aks holda boshqa filialda turib bemor ismini tahrirlash uni ko'chirib yuborardi.
-        if (req.body.branchId !== undefined) {
+        // Ko'chirishni faqat klinika egasi qiladi; boshqalarning branchId'si e'tiborsiz qoladi.
+        if (req.body.branchId !== undefined && canAssignStaffBranch(req)) {
             updateData.branchId = req.body.branchId
                 ? await resolveBranchId({ body: { branchId: req.body.branchId } }, (req as any).user?.clinicId || clinicId || null)
                 : null;
+        }
+        // Filialga bog'langan resepshn filialsiz (bot/saytdan kelgan) bemorni tahrirlasa — o'z filialiga oladi
+        if ((req as any).branchLock && updateData.branchId === undefined) {
+            const cur = await prisma.patient.findUnique({ where: { id: req.params.id }, select: { branchId: true } });
+            if (cur) claimSharedBranch(req, cur.branchId, updateData);
         }
 
         // Shifokor almashdimi — yangi shifokorga xabar uchun eski qiymat kerak
@@ -2189,7 +2408,7 @@ app.get('/api/appointments', authenticateToken, async (req, res) => {
         // Noto'g'ri qiymat e'tiborsiz qoladi — eski xatti-harakat (hamma qabullar).
         const day = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : undefined;
         const appointments = await prisma.appointment.findMany({
-            where: { clinicId: clinicId as string, ...(day ? { date: day } : {}) },
+            where: { clinicId: clinicId as string, ...branchListScope(req, { shared: true }), ...(day ? { date: day } : {}) },
             include: { review: true },
             orderBy: { date: 'asc' }
         });
@@ -2348,8 +2567,10 @@ app.put('/api/appointments/:id', authenticateToken, async (req, res) => {
         // (vaqt ko'chdimi, kassaga endi uzatildimi) — yangi qiymatning o'zi buni aytmaydi.
         const before = await prisma.appointment.findUnique({
             where: { id: req.params.id },
-            select: { date: true, time: true, sentToCashierAt: true, doctorId: true },
+            select: { date: true, time: true, sentToCashierAt: true, doctorId: true, branchId: true, patientId: true },
         });
+        // Filialsiz (bot/saytdan kelgan) qabulni bog'langan resepshn tahrirlasa — o'z filialiga oladi
+        await claimSharedAppointment(req, before, updateData);
 
         // Update appointment and fetch necessary data for notification
         const appointment = await prisma.appointment.update({
@@ -2590,7 +2811,7 @@ app.get('/api/transactions', authenticateToken, async (req, res) => {
         const day = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : undefined;
         const transactions = await prisma.transaction.findMany({
             // startsWith: eski bo'lib to'lash to'lovlarida sana vaqt bilan saqlangan ("2026-10-03T07:15...")
-            where: { clinicId: clinicId as string, ...(day ? { date: { startsWith: day } } : {}) },
+            where: { clinicId: clinicId as string, ...branchListScope(req), ...(day ? { date: { startsWith: day } } : {}) },
             orderBy: { date: 'desc' }
         });
         res.json(transactions);
@@ -2808,6 +3029,7 @@ app.put('/api/transactions/:id', authenticateToken, async (req, res) => {
             .map(k => `${k}: ${(oldTx as any)[k]} → ${(transaction as any)[k]}`);
         if (changes.length) {
             await writeCashAudit({
+                branchId: transaction.branchId ?? null,
                 clinicId: transaction.clinicId,
                 date: transaction.date,
                 action: 'Update',
@@ -2932,6 +3154,7 @@ app.post('/api/transactions/:id/pay', authenticateToken, async (req, res) => {
         if (plan.full) await notif.resolve(notif.TYPES.DEBT_CREATED, debt.id);
 
         await writeCashAudit({
+            branchId: (debt as any).branchId ?? null,
             clinicId: debt.clinicId, date, action: plan.full ? 'Update' : 'Create', entityType: 'Transaction', entityId: paidTx.id,
             summary: `${debt.patientName}: qarz to'landi ${Math.round(plan.paid).toLocaleString('ru-RU')} so'm`
                 + (extraDiscount > 0 ? `, chegirma ${Math.round(Math.min(extraDiscount, debt.amount)).toLocaleString('ru-RU')}` : '')
@@ -2979,6 +3202,7 @@ app.delete('/api/transactions/:id', authenticateToken, async (req, res) => {
 
         // O'chirilgan to'lov kassadan yo'qoladi — nima o'chirilgani izda qolishi shart
         await writeCashAudit({
+            branchId: transaction.branchId ?? null,
             clinicId: transaction.clinicId,
             date: transaction.date,
             action: 'Delete',
@@ -3006,7 +3230,7 @@ app.get('/api/expenses', authenticateToken, async (req, res) => {
         }
 
         const expenses = await prisma.expense.findMany({
-            where: { clinicId: clinicId as string },
+            where: { clinicId: clinicId as string, ...branchListScope(req) },
             orderBy: { date: 'desc' }
         });
         res.json(expenses);
@@ -3105,12 +3329,15 @@ app.delete('/api/expenses/:id', authenticateToken, async (req, res) => {
 const writeCashAudit = async (input: {
     clinicId: string; date: string; action: string; entityType: string;
     entityId?: string | null; summary: string; afterClose?: boolean; user?: any;
+    /** Qaysi filial kassasi (null — filiallarsiz klinika) */
+    branchId?: string | null;
 }) => {
     try {
         let afterClose = input.afterClose;
         if (afterClose === undefined) {
+            // Faqat shu filial kassasining yopilishi hisobga olinadi
             const closure = await prisma.cashRegisterDay.findFirst({
-                where: { clinicId: input.clinicId, date: input.date },
+                where: { clinicId: input.clinicId, date: input.date, branchKey: input.branchId || '' },
             });
             afterClose = !!closure;
         }
@@ -3122,6 +3349,7 @@ const writeCashAudit = async (input: {
                 entityType: input.entityType,
                 entityId: input.entityId || null,
                 summary: input.summary,
+                branchId: input.branchId || null,
                 afterClose,
                 byName: input.user?.name || null,
                 byRole: input.user?.role || null,
@@ -3149,6 +3377,8 @@ app.get('/api/cash-register', authenticateToken, async (req, res) => {
             if (to) where.date.lte = to;
         }
 
+        // Filialga bog'langan resepshn — faqat o'z filiali kassasi
+        if ((req as any).branchLock) where.branchKey = (req as any).branchLock;
         const days = await prisma.cashRegisterDay.findMany({
             where,
             orderBy: { date: 'desc' },
@@ -3159,6 +3389,19 @@ app.get('/api/cash-register', authenticateToken, async (req, res) => {
         res.status(500).json({ error: 'Kassa yopilishlarini yuklashda xatolik' });
     }
 });
+
+/**
+ * Qaysi filial kassasi bilan ishlanmoqda: bog'langan resepshnda o'z filiali, boshqalarda sarlavhadagi
+ * filial. Bo'sh — filiallarsiz klinika. Filiallar bor, lekin filial tanlanmagan bo'lsa ("Butun klinika")
+ * blocked qaytadi: kunni yopish/qayta ochish har filialda alohida, umumiy yopish ikki marta sanardi.
+ */
+const cashBranchKey = async (req: any, clinicId: string): Promise<{ key: string; blocked: boolean }> => {
+    const branchId = await resolveBranchId(req, clinicId);
+    if (branchId) return { key: branchId, blocked: false };
+    const branches = await prisma.branch.count({ where: { clinicId, status: 'Active' } });
+    return { key: '', blocked: branches > 0 };
+};
+const CASH_BRANCH_REQUIRED = 'Kassani yopish uchun yuqoridan filialni tanlang';
 
 // Ixtiyoriy raqam: kiritilmagan bo'lsa null (solishtirilmaydi), kiritilgan bo'lsa son
 const optionalAmount = (v: any): number | null => {
@@ -3190,6 +3433,8 @@ app.post('/api/cash-register/close', authenticateToken, async (req, res) => {
             return res.status(400).json({ error: 'Summa noto\'g\'ri' });
         }
         const shiftNo = Number(shift) > 0 ? Math.floor(Number(shift)) : 1;
+        const { key: branchKey, blocked } = await cashBranchKey(req, clinicId);
+        if (blocked) return res.status(400).json({ error: CASH_BRANCH_REQUIRED });
         // Topshirilgan pul sanalgan puldan oshmaydi va manfiy bo'lmaydi
         const handed = Math.min(Math.max(Number(handedOver) || 0, 0), Math.max(counted, 0));
 
@@ -3213,9 +3458,9 @@ app.post('/api/cash-register/close', authenticateToken, async (req, res) => {
 
         // Qayta yopish — o'sha smenaning yozuvi yangilanadi
         const closure = await prisma.cashRegisterDay.upsert({
-            where: { clinicId_date_shift: { clinicId, date, shift: shiftNo } },
+            where: { clinicId_branchKey_date_shift: { clinicId, branchKey, date, shift: shiftNo } },
             update: data,
-            create: { clinicId, date, shift: shiftNo, ...data },
+            create: { clinicId, branchKey, date, shift: shiftNo, ...data },
         });
 
         res.json(closure);
@@ -3234,7 +3479,9 @@ app.delete('/api/cash-register/:date', authenticateToken, requireRole('CLINIC_AD
 
         const user = (req as any).user;
         const shiftRaw = (req.query?.shift as string) || '';
-        const where: any = { clinicId, date: req.params.date };
+        const { key: branchKey, blocked } = await cashBranchKey(req, clinicId);
+        if (blocked) return res.status(400).json({ error: CASH_BRANCH_REQUIRED });
+        const where: any = { clinicId, branchKey, date: req.params.date };
         if (shiftRaw) where.shift = Number(shiftRaw) || 1;
 
         const removed = await prisma.cashRegisterDay.findMany({ where });
@@ -3243,6 +3490,7 @@ app.delete('/api/cash-register/:date', authenticateToken, requireRole('CLINIC_AD
         for (const c of removed) {
             await writeCashAudit({
                 clinicId, date: c.date, action: 'Reopen', entityType: 'CashRegisterDay', entityId: c.id,
+                branchId: c.branchKey || null,
                 summary: `Smena ${c.shift} qayta ochildi (sanalgan ${Math.round(c.countedCash)}, farq ${Math.round(c.difference)})`,
                 afterClose: true, user,
             });
@@ -3262,7 +3510,7 @@ app.get('/api/cash-movements', authenticateToken, async (req, res) => {
         const clinicId = getScopedClinicId(req);
         if (!clinicId) return res.status(400).json({ error: 'clinicId is required' });
         const movements = await prisma.cashMovement.findMany({
-            where: { clinicId },
+            where: { clinicId, ...branchListScope(req) },
             orderBy: { date: 'desc' },
         });
         res.json(movements);
@@ -3291,6 +3539,7 @@ app.post('/api/cash-movements', authenticateToken, async (req, res) => {
         const movement = await prisma.cashMovement.create({
             data: {
                 clinicId,
+                branchId: await resolveBranchId(req, clinicId),
                 date: String(date),
                 type,
                 amount: amt,
@@ -3304,6 +3553,7 @@ app.post('/api/cash-movements', authenticateToken, async (req, res) => {
 
         await writeCashAudit({
             clinicId, date: movement.date, action: 'Create', entityType: 'CashMovement', entityId: movement.id,
+            branchId: movement.branchId,
             summary: `${type} — ${Math.round(amt)} (${movement.method})${note ? ': ' + note : ''}`,
             user,
         });
@@ -3326,7 +3576,7 @@ app.delete('/api/cash-movements/:id', authenticateToken, async (req, res) => {
         await prisma.cashMovement.delete({ where: { id: req.params.id } });
         await writeCashAudit({
             clinicId: movement.clinicId, date: movement.date, action: 'Delete',
-            entityType: 'CashMovement', entityId: movement.id,
+            entityType: 'CashMovement', entityId: movement.id, branchId: movement.branchId,
             summary: `${movement.type} o'chirildi — ${Math.round(movement.amount)}`,
             user,
         });
@@ -3344,7 +3594,7 @@ app.get('/api/cash-audit', authenticateToken, async (req, res) => {
         if (!clinicId) return res.status(400).json({ error: 'clinicId is required' });
         const { date } = req.query as { date?: string };
         const logs = await prisma.cashAuditLog.findMany({
-            where: date ? { clinicId, date } : { clinicId },
+            where: { clinicId, ...(date ? { date } : {}), ...branchListScope(req) },
             orderBy: { createdAt: 'desc' },
             take: 500,
         });
@@ -3434,7 +3684,10 @@ app.get('/api/installments', authenticateToken, async (req, res) => {
         const where: any = {};
         if (clinicId) where.clinicId = clinicId as string;
         if (patientId) where.patientId = patientId as string;
-        
+        // Bog'langan resepshnga — faqat o'z filiali bemorlari (?patientId= bilan ham:
+        // aks holda boshqa filial bemorining rejalari id bo'yicha ochilardi)
+        if ((req as any).branchLock) where.patient = { branchId: (req as any).branchLock };
+
         const plans = await prisma.installmentPlan.findMany({
             where,
             include: { items: true, patient: true, doctor: true },
@@ -3591,11 +3844,13 @@ app.delete('/api/installments/:id', authenticateToken, async (req, res) => {
 });
 
 // --- Recalculate all patient balances (one-time fix) ---
-app.post('/api/admin/recalculate-balances', authenticateToken, async (req, res) => {
+app.post('/api/admin/recalculate-balances', authenticateToken, requireRole('CLINIC_ADMIN', 'SUPER_ADMIN'), async (req, res) => {
     try {
-        // Oddiy rol faqat o'z klinikasi bemorlarini qayta hisoblaydi; SUPER_ADMIN — barchasini
+        // Faqat klinika egasi — o'z klinikasi bemorlarini; SUPER_ADMIN — barchasini.
+        // clinicId'siz token bilan { clinicId: undefined } hamma klinikani qamrab olardi.
         const u = (req as any).user;
-        const patientWhere = u?.role === 'SUPER_ADMIN' ? {} : { clinicId: u?.clinicId };
+        if (u?.role !== 'SUPER_ADMIN' && !u?.clinicId) return res.status(403).json({ error: "Ruxsat yo'q" });
+        const patientWhere = u?.role === 'SUPER_ADMIN' ? {} : { clinicId: u.clinicId };
         const patients = await prisma.patient.findMany({ where: patientWhere, select: { id: true } });
         let fixed = 0;
 
@@ -3850,7 +4105,9 @@ app.put('/api/doctors/:id', authenticateToken, async (req, res) => {
         if (clinicId !== undefined) updateData.clinicId = clinicId;
         if (startHour !== undefined) updateData.startHour = startHour === null ? null : Number(startHour);
         if (endHour !== undefined) updateData.endHour = endHour === null ? null : Number(endHour);
-        if (req.body.branchId !== undefined) {
+        // Filialga bog'langan xodim shifokorni boshqa filialga ko'chira olmaydi
+        // (uning body.branchId si baribir o'z filialiga tenglangan bo'ladi)
+        if (req.body.branchId !== undefined && !(req as any).branchLock) {
             updateData.branchId = req.body.branchId
                 ? await resolveBranchId({ body: { branchId: req.body.branchId } }, (req as any).user?.clinicId || clinicId || null)
                 : null;
@@ -3943,8 +4200,13 @@ app.post('/api/branches', authenticateToken, requireRole('CLINIC_ADMIN', 'SUPER_
                 prisma.transaction.updateMany({ where, data: { branchId: branch.id } }),
                 prisma.expense.updateMany({ where, data: { branchId: branch.id } }),
                 prisma.lead.updateMany({ where, data: { branchId: branch.id } }),
+                // Kassa tarixi ham shu filialniki bo'ladi: avvalgi yopilishlar, inkassatsiya va iz
+                prisma.cashMovement.updateMany({ where, data: { branchId: branch.id } }),
+                prisma.cashAuditLog.updateMany({ where, data: { branchId: branch.id } }),
+                prisma.cashRegisterDay.updateMany({ where: { clinicId, branchKey: '' }, data: { branchKey: branch.id } }),
             ]);
-            assigned = results.reduce((sum: number, r: { count: number }) => sum + r.count, 0);
+            // Sanoqda faqat bemor, qabul, to'lov, xarajat va lidlar (kassa yozuvlari emas)
+            assigned = results.slice(0, 5).reduce((sum: number, r: { count: number }) => sum + r.count, 0);
         }
 
         res.json({ ...branch, assigned });
@@ -3980,16 +4242,30 @@ app.delete('/api/branches/:id', authenticateToken, requireRole('CLINIC_ADMIN', '
     try {
         if (!(await assertOwnership(req, res, 'branch', req.params.id))) return;
         const id = req.params.id;
+        // Bog'langan resepshn bor bo'lsa — o'chirilmaydi: aks holda u jimgina
+        // "barcha filiallar"ni ko'radigan bo'lib qolardi
         const where = { branchId: id };
-        await prisma.$transaction([
-            prisma.patient.updateMany({ where, data: { branchId: null } }),
-            prisma.appointment.updateMany({ where, data: { branchId: null } }),
-            prisma.transaction.updateMany({ where, data: { branchId: null } }),
-            prisma.expense.updateMany({ where, data: { branchId: null } }),
-            prisma.lead.updateMany({ where, data: { branchId: null } }),
-            prisma.doctor.updateMany({ where, data: { branchId: null } }),
-            prisma.branch.update({ where: { id }, data: { status: 'Deleted' } }),
-        ]);
+        // Sanash va o'chirish bitta tranzaksiyada: orada resepshn shu filialga biriktirilsa,
+        // u jimgina "barcha filiallar"ga o'tib qolmasin.
+        const boundStaff = await prisma.$transaction(async (tx: any) => {
+            const bound = await tx.receptionist.count({ where: { branchId: id, status: { not: 'Deleted' } } });
+            if (bound > 0) return bound;
+            await tx.patient.updateMany({ where, data: { branchId: null } });
+            await tx.appointment.updateMany({ where, data: { branchId: null } });
+            await tx.transaction.updateMany({ where, data: { branchId: null } });
+            await tx.expense.updateMany({ where, data: { branchId: null } });
+            await tx.lead.updateMany({ where, data: { branchId: null } });
+            await tx.doctor.updateMany({ where, data: { branchId: null } });
+            await tx.receptionist.updateMany({ where, data: { branchId: null } });
+            // Kassa harakatlari va izi "filialsiz" bo'ladi; yopilishlar tarix sifatida o'z kalitida qoladi
+            await tx.cashMovement.updateMany({ where, data: { branchId: null } });
+            await tx.cashAuditLog.updateMany({ where, data: { branchId: null } });
+            await tx.branch.update({ where: { id }, data: { status: 'Deleted' } });
+            return 0;
+        });
+        if (boundStaff > 0) {
+            return res.status(409).json({ error: `Bu filialga ${boundStaff} ta resepshn biriktirilgan. Avval ularni boshqa filialga o'tkazing.` });
+        }
         res.json({ success: true });
     } catch (error: any) {
         console.error('Branch delete error:', error);
@@ -4039,6 +4315,14 @@ app.post('/api/receptionists', authenticateToken, async (req, res) => {
             firstName, lastName, phone, username, password: passwordData, clinicId,
             status: 'Active'
         };
+        // Filial: bog'langan resepshn qo'shgan hamkasb doim uning filialiga tushadi
+        // (aks holda "barcha filiallar" akkaunt yaratib, cheklovdan chiqib ketardi);
+        // boshqa hollarda — faqat klinika egasi tanlaganda.
+        if ((req as any).branchLock) {
+            data.branchId = (req as any).branchLock;
+        } else if (req.body.branchId && canAssignStaffBranch(req)) {
+            data.branchId = await resolveBranchId(req, (req as any).user?.clinicId || clinicId || null);
+        }
 
         const newReceptionist = await prisma.receptionist.create({ data });
         res.json(publicStaff(newReceptionist));
@@ -4059,10 +4343,30 @@ app.put('/api/receptionists/:id', authenticateToken, async (req, res) => {
         if (username && !(await isLoginFree(username, { model: 'receptionist', id: req.params.id }))) {
             return res.status(400).json({ error: await loginTakenMessage(username) });
         }
-        const updateData = { ...req.body };
-        if (updateData.password) {
+        // Faqat ma'lum maydonlar: ilgari body to'liq yozilardi (clinicId, telegramChatId va
+        // keyin branchId ham — bog'langan resepshn o'zini "barcha filiallar"ga chiqarardi).
+        const updateData: any = {};
+        for (const key of ['firstName', 'lastName', 'phone', 'username', 'status'] as const) {
+            if (req.body[key] !== undefined) updateData[key] = req.body[key];
+        }
+        if (req.body.password) {
             const salt = await bcrypt.genSalt(10);
-            updateData.password = await bcrypt.hash(updateData.password, salt);
+            updateData.password = await bcrypt.hash(String(req.body.password), salt);
+        }
+        if (req.body.branchId !== undefined) {
+            if (!canAssignStaffBranch(req)) {
+                return res.status(403).json({ error: 'Xodim filialini faqat klinika egasi belgilaydi' });
+            }
+            if (req.body.branchId) {
+                // Klinika xodimning o'zidan (SUPER_ADMIN tokenida clinicId yo'q)
+                const target = await prisma.receptionist.findUnique({ where: { id: req.params.id }, select: { clinicId: true } });
+                const branchId = await resolveBranchId({ body: { branchId: req.body.branchId } }, target?.clinicId || null);
+                // Noto'g'ri/o'chirilgan filial jimgina "barcha filiallar"ga aylanmasin
+                if (!branchId) return res.status(400).json({ error: 'Filial topilmadi' });
+                updateData.branchId = branchId;
+            } else {
+                updateData.branchId = null;
+            }
         }
         const receptionist = await prisma.receptionist.update({
             where: { id: req.params.id },
@@ -4207,6 +4511,12 @@ app.get('/api/lab-orders', authenticateToken, async (req: any, res: any) => {
         const where: any = { clinicId: clinicId as string };
         if (user?.role === 'LAB_TECHNICIAN' && user?.technicianId) {
             where.technicianId = user.technicianId;
+        }
+        // Bog'langan resepshnga — faqat o'z filiali bemorlarining buyurtmalari
+        // (LabOrder'da bemorga relation yo'q, shuning uchun id'lar orqali)
+        if ((req as any).branchLock) {
+            const own = await prisma.patient.findMany({ where: { clinicId: clinicId as string, branchId: (req as any).branchLock }, select: { id: true } });
+            where.patientId = { in: own.map((p: { id: string }) => p.id) };
         }
         const orders = await prisma.labOrder.findMany({
             where,
@@ -4399,6 +4709,7 @@ app.post('/api/lab-orders/:id/pay', authenticateToken, async (req: any, res: any
             },
         });
         await writeCashAudit({
+            branchId: expense.branchId ?? null,
             clinicId: expense.clinicId, date: expense.date, action: 'Create', entityType: 'Expense', entityId: expense.id,
             summary: `Xarajat: ${expense.title} - ${Math.round(expense.amount)} (${expense.method})`,
             user: req.user,
@@ -4425,6 +4736,7 @@ app.delete('/api/lab-orders/:id/pay', authenticateToken, async (req: any, res: a
         if (expense) {
             await prisma.expense.delete({ where: { id: expense.id } });
             await writeCashAudit({
+                branchId: expense.branchId ?? null,
                 clinicId: expense.clinicId, date: expense.date, action: 'Delete', entityType: 'Expense', entityId: expense.id,
                 summary: `Xarajat "${expense.title}" - ${Math.round(expense.amount)} o'chirildi`,
                 user: req.user,
@@ -4624,6 +4936,8 @@ app.get('/api/recalls', authenticateToken, async (req, res) => {
         const { patientId, due, status } = req.query as Record<string, string | undefined>;
         const where: any = { clinicId: String(clinicId) };
         if (patientId) where.patientId = patientId;
+        // Bog'langan resepshnga — faqat o'z filiali bemorlari (?patientId= bilan ham)
+        if ((req as any).branchLock) where.patient = { branchId: (req as any).branchLock };
         if (status) where.status = { in: status.split(',') };
         else if (due !== undefined) {
             // Resepshn ro'yxati: muddati kelgan yoki N kun ichida keladiganlar
@@ -5677,7 +5991,7 @@ app.get('/api/leads', authenticateToken, async (req, res) => {
         }
 
         const leads = await prisma.lead.findMany({
-            where: { clinicId: clinicId as string },
+            where: { clinicId: clinicId as string, ...branchListScope(req, { shared: true }) },
             orderBy: { createdAt: 'desc' }
         });
         res.json(leads);
@@ -5796,9 +6110,14 @@ app.put('/api/leads/:id', authenticateToken, async (req, res) => {
         if (!(await allow(req, res, p => p.can('leads', 'leads', 'edit') || (p.flag('leads', 'convert') && req.body?.status === 'Booked'), "lidni o'zgartirish"))) return;
         if (!(await assertOwnership(req, res, 'lead', req.params.id))) return;
         // clinicId yangilanmaydi: aks holda lidni begona klinikaga ko'chirib yuborish mumkin edi.
+        const leadData: any = pickLeadFields(req.body);
+        if ((req as any).branchLock) {
+            const cur = await prisma.lead.findUnique({ where: { id: req.params.id }, select: { branchId: true } });
+            if (cur) claimSharedBranch(req, cur.branchId, leadData);
+        }
         const lead = await prisma.lead.update({
             where: { id: req.params.id },
-            data: pickLeadFields(req.body)
+            data: leadData
         });
         res.json(lead);
     } catch (error) {
@@ -8359,45 +8678,8 @@ app.post('/api/batch/remind-debts', authenticateToken, async (req, res) => {
 // DEBUG ENDPOINT
 // ============================================
 
-app.get('/api/debug/transactions', authenticateToken, async (req, res) => {
-    try {
-        const clinicId = getScopedClinicId(req);
-
-        const allTransactions = await prisma.transaction.findMany({
-            where: clinicId ? { clinicId: clinicId as string } : {},
-            select: {
-                id: true,
-                patientName: true,
-                status: true,
-                amount: true,
-                date: true
-            }
-        });
-
-        const byStatus: Record<string, number> = {};
-        allTransactions.forEach((t: any) => {
-            byStatus[t.status] = (byStatus[t.status] || 0) + 1;
-        });
-
-        const pendingOrOverdue = allTransactions.filter((t: any) =>
-            t.status === 'Pending' || t.status === 'Overdue'
-        );
-
-        res.json({
-            total: allTransactions.length,
-            byStatus,
-            pendingOrOverdueCount: pendingOrOverdue.length,
-            pendingOrOverdue: pendingOrOverdue.map((t: any) => ({
-                name: t.patientName,
-                amount: t.amount,
-                status: t.status,
-                date: t.date
-            }))
-        });
-    } catch (error: any) {
-        res.status(500).json({ error: error.message });
-    }
-});
+// /api/debug/transactions olib tashlandi (2026-12-15): hech qayerda ishlatilmasdi, rol va filial
+// tekshirmasdan barcha qarzlarni ism va summa bilan qaytarardi.
 
 // ============================================
 // TEST ENDPOINTS (for manual testing)
@@ -10189,15 +10471,23 @@ async function runStartupMigrations() {
         await migrationStep(`CashRegisterDay.${col}`, `ALTER TABLE "CashRegisterDay" ADD COLUMN IF NOT EXISTS "${col}" ${type}`);
     }
 
-    // Yagonalik endi smenani ham hisobga oladi. Avval yangisini yaratamiz, keyin eskisini
-    // olib tashlaymiz — shu tartibda hech qachon indekssiz qolmaydi.
-    await migrationStep('CashRegisterDay shift unique', `
-        CREATE UNIQUE INDEX IF NOT EXISTS "CashRegisterDay_clinicId_date_shift_key"
-        ON "CashRegisterDay" ("clinicId", "date", "shift")
+    // Har filialning o'z kassasi: yagonalik (klinika, filial, sana, smena). branchKey '' —
+    // filiallar yo'q klinikaning umumiy kassasi. Avval yangi indeksni yaratamiz, keyin
+    // eskilarini olib tashlaymiz — shu tartibda hech qachon indekssiz qolmaydi.
+    await migrationStep('CashRegisterDay.branchKey', `ALTER TABLE "CashRegisterDay" ADD COLUMN IF NOT EXISTS "branchKey" TEXT NOT NULL DEFAULT ''`);
+    const branchUniqueReady = await migrationStep('CashRegisterDay branch unique', `
+        CREATE UNIQUE INDEX IF NOT EXISTS "CashRegisterDay_clinicId_branchKey_date_shift_key"
+        ON "CashRegisterDay" ("clinicId", "branchKey", "date", "shift")
     `);
-    await migrationStep('CashRegisterDay eski unique olib tashlash', `
-        DROP INDEX IF EXISTS "CashRegisterDay_clinicId_date_key"
-    `);
+    // Yangi indeks yaratilmagan bo'lsa eskilarini qoldiramiz: kassa hech qachon yagonaliksiz qolmasin
+    if (branchUniqueReady) {
+        await migrationStep('CashRegisterDay smena unique olib tashlash', `
+            DROP INDEX IF EXISTS "CashRegisterDay_clinicId_date_shift_key"
+        `);
+        await migrationStep('CashRegisterDay eski unique olib tashlash', `
+            DROP INDEX IF EXISTS "CashRegisterDay_clinicId_date_key"
+        `);
+    }
 
     await migrationStep('CashMovement table', `
         CREATE TABLE IF NOT EXISTS "CashMovement" (
@@ -10380,10 +10670,15 @@ async function runStartupMigrations() {
         )
     `);
     await migrationStep('Branch clinic index', `CREATE INDEX IF NOT EXISTS "Branch_clinicId_idx" ON "Branch" ("clinicId")`);
-    for (const table of ['Doctor', 'Patient', 'Appointment', 'Transaction', 'Expense', 'Lead']) {
+    // Receptionist — filialga bog'langan resepshn (applyBranchLock)
+    for (const table of ['Doctor', 'Receptionist', 'Patient', 'Appointment', 'Transaction', 'Expense', 'Lead']) {
         await migrationStep(`${table}.branchId`, `ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "branchId" TEXT`);
         await migrationStep(`${table} branch index`, `CREATE INDEX IF NOT EXISTS "${table}_branchId_idx" ON "${table}" ("branchId")`);
     }
+    // Kassa harakati va kassa izi — qaysi filial kassasi
+    await migrationStep('CashMovement.branchId', `ALTER TABLE "CashMovement" ADD COLUMN IF NOT EXISTS "branchId" TEXT`);
+    await migrationStep('CashMovement branch index', `CREATE INDEX IF NOT EXISTS "CashMovement_branchId_idx" ON "CashMovement" ("branchId")`);
+    await migrationStep('CashAuditLog.branchId', `ALTER TABLE "CashAuditLog" ADD COLUMN IF NOT EXISTS "branchId" TEXT`);
 
     // --- DHP (Raqamli sog'liqni saqlash platformasi) uchun maydonlar ---
     // Bemor: pasport (JSHSHIR bo'lmaganda identifikator), viloyat/tuman SOATO kodi.
@@ -10543,6 +10838,12 @@ const CRITICAL_COLUMNS: ReadonlyArray<{ table: string; column: string; type: str
     { table: 'Clinic', column: 'dailyReportTime', type: "TEXT NOT NULL DEFAULT '22:00'" },
     // Prisma SubscriptionPayment'ni o'qiganda bu ustunni ham so'raydi: yo'q bo'lsa obuna to'lovlari ishlamaydi
     { table: 'SubscriptionPayment', column: 'externalId', type: 'TEXT' },
+    // Prisma Receptionist'ni o'qiganda so'raydi: yo'q bo'lsa resepshn kira olmaydi (applyBranchLock)
+    { table: 'Receptionist', column: 'branchId', type: 'TEXT' },
+    // Prisma kassa yozuvlarini o'qiganda so'raydi: yo'q bo'lsa kassa ochilmaydi
+    { table: 'CashRegisterDay', column: 'branchKey', type: "TEXT NOT NULL DEFAULT ''" },
+    { table: 'CashMovement', column: 'branchId', type: 'TEXT' },
+    { table: 'CashAuditLog', column: 'branchId', type: 'TEXT' },
 ];
 
 async function verifyCriticalSchema(): Promise<boolean> {

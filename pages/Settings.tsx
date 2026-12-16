@@ -978,7 +978,7 @@ export const Settings: React.FC<SettingsProps> = ({
                                           </button>
                                           <button
                                              type="button"
-                                             onClick={() => setDeleteConfirmBranch(branch)}
+                                             onClick={() => { setBranchError(null); setDeleteConfirmBranch(branch); }}
                                              className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-md"
                                              title={t('branches.deleteTitle')}
                                           >
@@ -2081,6 +2081,13 @@ X-API-Key: ${leadKeyVisible && leadApiInfo?.apiKey ? leadApiInfo.apiKey : '<sizg
                </div>
                <h3 className="text-lg font-medium text-gray-900 dark:text-white">{deleteConfirmBranch?.name}</h3>
                <p className="text-gray-600 dark:text-gray-300 text-sm">{t('branches.deleteConfirm')}</p>
+               {/* Masalan: filialga resepshn biriktirilgan (server 409) — sababi shu oynada ko'rinsin */}
+               {branchError && (
+                  <p className="text-sm text-red-600 flex items-center justify-center gap-2">
+                     <AlertTriangle className="w-4 h-4" />
+                     {branchError}
+                  </p>
+               )}
                <div className="flex justify-center gap-3 pt-4">
                   <Button variant="secondary" onClick={() => setDeleteConfirmBranch(null)}>{t('common.cancel')}</Button>
                   <Button

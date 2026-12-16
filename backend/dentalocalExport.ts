@@ -12,6 +12,9 @@
  *   checks — ko'chirishdan keyin solishtirish uchun: jadval bo'yicha soni va har bir bemorning qarzi
  *            (backend/shared/debtRules.ts — dentalocal da ham aynan shu fayl, natija bir xil chiqishi shart).
  *
+ * Filiallar (2026-12-15): dentalocal da ham filiallar bor — filial ro'yxati (Branch) birinchi
+ * jadval bo'lib boradi, yozuvlarning branchId si saqlanadi (bemor, qabul, to'lov, kassa...).
+ *
  * Faylda bemorlarning shaxsiy ma'lumoti va xodimlarning parol xeshlari bor (loginlar dentalocal da
  * ham ishlashi uchun). Shuning uchun dentalocal ishlatmaydigan maxfiy maydonlar (PINFL, pasport,
  * AI/DMED/to'lov kalitlari, Telegram/SMS loginlari) bu yerdayoq olib tashlanadi.
@@ -30,18 +33,15 @@ export const CLINIC_SETTINGS = [
 
 /** Jadval bo'yicha olib tashlanadigan maydonlar (maxfiy yoki faqat bulutga tegishli) */
 const DROP_FIELDS: Record<string, string[]> = {
-    Patient: ['pinfl', 'passport', 'regionCode', 'districtCode', 'branchId'],
-    Doctor: ['pinfl', 'argosId', 'specialtyCode', 'branchId'],
+    Patient: ['pinfl', 'passport', 'regionCode', 'districtCode'],
+    Doctor: ['pinfl', 'argosId', 'specialtyCode'],
     Receptionist: ['telegramChatId'],
-    Appointment: ['branchId'],
-    Transaction: ['branchId'],
-    Expense: ['branchId'],
     Service: ['snomedCode'],
 };
 
 /** Jadvallar dentalocal ga kiritiladigan tartibda (bog'langan yozuv oldin) */
 export const EXPORT_TABLES = [
-    'ServiceCategory', 'Service', 'Doctor', 'Receptionist', 'LabTechnician', 'Patient',
+    'Branch', 'ServiceCategory', 'Service', 'Doctor', 'Receptionist', 'LabTechnician', 'Patient',
     'ICD10Code', 'PatientDiagnosis', 'ToothData', 'PatientPhoto', 'Appointment', 'Transaction',
     'InstallmentPlan', 'InstallmentItem', 'LabOrder', 'Expense', 'CashRegisterDay', 'CashMovement',
     'CashAuditLog', 'Recall', 'InventoryItem', 'InventoryLog',
@@ -89,11 +89,12 @@ export async function buildClinicExport(prisma: any, clinicId: string): Promise<
     const own = { where: { clinicId } };
     const ofPatients = { where: { patient: { clinicId } } };
     const [
-        ServiceCategory, Service, Doctor, Receptionist, LabTechnician, Patient,
+        Branch, ServiceCategory, Service, Doctor, Receptionist, LabTechnician, Patient,
         PatientDiagnosis, ToothData, PatientPhoto, Appointment, Transaction,
         InstallmentPlan, InstallmentItem, LabOrder, Expense, CashRegisterDay, CashMovement,
         CashAuditLog, Recall, InventoryItem, InventoryLog,
     ] = await Promise.all([
+        prisma.branch.findMany(own),
         prisma.serviceCategory.findMany(own),
         prisma.service.findMany(own),
         prisma.doctor.findMany(own),
@@ -121,7 +122,7 @@ export async function buildClinicExport(prisma: any, clinicId: string): Promise<
     const ICD10Code = codes.length ? await prisma.iCD10Code.findMany({ where: { code: { in: codes } } }) : [];
 
     const raw: Record<ExportTable, any[]> = {
-        ServiceCategory, Service, Doctor, Receptionist, LabTechnician, Patient, ICD10Code,
+        Branch, ServiceCategory, Service, Doctor, Receptionist, LabTechnician, Patient, ICD10Code,
         PatientDiagnosis, ToothData, PatientPhoto, Appointment, Transaction, InstallmentPlan,
         InstallmentItem, LabOrder, Expense, CashRegisterDay, CashMovement, CashAuditLog, Recall,
         InventoryItem, InventoryLog,

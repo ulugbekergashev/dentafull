@@ -4,6 +4,7 @@ import { UpgradePlanModal } from '../components/UpgradePlanModal';
 import { Doctor, Receptionist, LabTechnician, Clinic, SubscriptionPlan, Branch } from '../types';
 import { Trash2, ChevronDown } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { usePerms } from '../context/PermissionsContext';
 import { DHP_DENTAL_SPECIALTIES } from '../utils/dhpCodes';
 
 // Xodim qo'shish, tahrirlash va o'chirish oynalari. Ro'yxat ham, profil sahifasi
@@ -54,7 +55,10 @@ export function useStaffEditors({
    // Receptionist Modal State
    const [isReceptionistModalOpen, setIsReceptionistModalOpen] = useState(false);
    const [editingReceptionistId, setEditingReceptionistId] = useState<string | null>(null);
-   const [receptionistForm, setReceptionistForm] = useState({ firstName: '', lastName: '', phone: '', username: '', password: '' });
+   const emptyReceptionistForm = { firstName: '', lastName: '', phone: '', username: '', password: '', branchId: '' };
+   const [receptionistForm, setReceptionistForm] = useState(emptyReceptionistForm);
+   // Resepshn filialini faqat klinika egasi belgilaydi (server ham shuni talab qiladi)
+   const canAssignBranch = usePerms().owner && branches.length > 0;
 
    // LabTechnician Modal State
    const [isLabTechModalOpen, setIsLabTechModalOpen] = useState(false);
@@ -148,11 +152,12 @@ export function useStaffEditors({
             lastName: receptionist.lastName,
             phone: receptionist.phone,
             username: receptionist.username,
-            password: ''
+            password: '',
+            branchId: receptionist.branchId || ''
          });
       } else {
          setEditingReceptionistId(null);
-         setReceptionistForm({ firstName: '', lastName: '', phone: '', username: '', password: '' });
+         setReceptionistForm(emptyReceptionistForm);
       }
       setIsReceptionistModalOpen(true);
    };
@@ -161,16 +166,20 @@ export function useStaffEditors({
       e.preventDefault();
       if (editingReceptionistId) {
          if (onUpdateReceptionist) {
-            const updateData: any = { ...receptionistForm };
+            const { branchId, ...rest } = receptionistForm;
+            const updateData: any = { ...rest };
             if (!updateData.password) {
                delete updateData.password;
             }
+            if (canAssignBranch) updateData.branchId = branchId || null;
             onUpdateReceptionist(editingReceptionistId, updateData);
          }
       } else {
          if (onAddReceptionist) {
+            const { branchId, ...rest } = receptionistForm;
             onAddReceptionist({
-               ...receptionistForm,
+               ...rest,
+               ...(canAssignBranch && branchId ? { branchId } : {}),
                status: 'Active',
                clinicId: currentClinic?.id || ''
             });
@@ -453,6 +462,20 @@ export function useStaffEditors({
                   <Input label={t('settings.staff.lastName')} value={receptionistForm.lastName} onChange={e => setReceptionistForm({ ...receptionistForm, lastName: e.target.value })} required />
                </div>
                <Input label={t('settings.staff.phone')} value={receptionistForm.phone} onChange={e => setReceptionistForm({ ...receptionistForm, phone: e.target.value })} required />
+               {canAssignBranch && (
+                  <div>
+                     <Select
+                        label={t('branches.doctorBranch')}
+                        value={receptionistForm.branchId}
+                        onChange={e => setReceptionistForm({ ...receptionistForm, branchId: e.target.value })}
+                        options={[
+                           { value: '', label: t('branches.doctorAllBranches') },
+                           ...branches.map(b => ({ value: b.id, label: b.name })),
+                        ]}
+                     />
+                     <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('branches.receptionistHint')}</p>
+                  </div>
+               )}
 
                <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
                   <h4 className="text-sm font-medium text-gray-900 dark:text-white mb-3">{t('settings.staff.authTitle')}</h4>

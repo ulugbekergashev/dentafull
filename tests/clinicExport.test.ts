@@ -10,12 +10,20 @@ test('maxfiy va faqat bulutga tegishli maydonlar faylga tushmaydi', async () => 
     const data = await buildClinicExport(fakePrisma, 'cloud-clinic-1');
     assert.equal(data.format, EXPORT_FORMAT);
     const patient = data.tables.Patient.find(p => p.id === 'p1')!;
-    for (const field of ['pinfl', 'passport', 'regionCode', 'districtCode', 'branchId']) assert.ok(!(field in patient), field);
+    for (const field of ['pinfl', 'passport', 'regionCode', 'districtCode']) assert.ok(!(field in patient), field);
     assert.ok(!('pinfl' in data.tables.Doctor[0]));
     assert.ok(!('telegramChatId' in data.tables.Receptionist[0]));
     for (const secret of ['password', 'username', 'botToken', 'aiApiKey', 'eskizEmail', 'status']) assert.ok(!(secret in data.clinic), secret);
     assert.equal(data.clinic.name, 'Smile Dent');
     assert.equal(data.clinic.accessControl, '{"v":1}');
+});
+
+test('filiallar ham ko\'chadi: filial ro\'yxati va yozuvlarning branchId si saqlanadi', async () => {
+    const data = await buildClinicExport(fakePrisma, 'cloud-clinic-1');
+    assert.deepEqual(data.tables.Branch.map(b => [b.id, b.name]), [['br-1', 'Chilonzor']]);
+    assert.equal(data.tables.Patient.find(p => p.id === 'p1')!.branchId, 'br-1');
+    assert.equal(data.tables.Expense.find(e => e.id === 'ex-1')!.branchId, 'br-1');
+    assert.equal(data.checks.counts.Branch, 1);
 });
 
 test('xodimlarning parol xeshi saqlanadi — dentalocal da o\'sha login bilan kiriladi', async () => {

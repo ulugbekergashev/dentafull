@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MapPin, ChevronDown, Check, Building2 } from 'lucide-react';
+import { MapPin, ChevronDown, Check, Building2, Lock } from 'lucide-react';
 import { Branch } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -9,6 +9,8 @@ interface BranchSwitcherProps {
   onChange: (id: string | null) => void;
   /** Mobil yon menyuda to'liq kenglikda, sarlavhada ixcham. */
   variant?: 'header' | 'sidebar';
+  /** Xodim filialga biriktirilgan: tanlov o'zgarmaydi, faqat filial nomi ko'rinadi. */
+  locked?: boolean;
 }
 
 /**
@@ -19,7 +21,7 @@ interface BranchSwitcherProps {
  * ko'rish uchun. Filial tanlanganda ro'yxatlar, kalendar va moliya faqat
  * shu filial yozuvlarini ko'rsatadi, yangi yozuvlar esa shu filialga yoziladi.
  */
-export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({ branches, activeBranchId, onChange, variant = 'header' }) => {
+export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({ branches, activeBranchId, onChange, variant = 'header', locked = false }) => {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -49,6 +51,20 @@ export const BranchSwitcher: React.FC<BranchSwitcherProps> = ({ branches, active
   };
 
   const isSidebar = variant === 'sidebar';
+
+  if (locked && active) {
+    return (
+      <div
+        title={t('branches.lockedTitle')}
+        className={`flex items-center gap-2 text-sm font-semibold rounded-xl border border-transparent bg-gray-100 dark:bg-gray-900/60 text-gray-900 dark:text-white
+          ${isSidebar ? 'w-full px-3 py-2.5' : 'px-3.5 py-2 max-w-[240px]'}`}
+      >
+        <MapPin className="w-4 h-4 shrink-0 text-primary dark:text-primary-400" />
+        <span className="truncate">{active.name}</span>
+        <Lock className="w-3.5 h-3.5 shrink-0 text-gray-400 ml-auto" />
+      </div>
+    );
+  }
 
   return (
     <div ref={ref} className={`relative ${isSidebar ? 'w-full' : ''}`}>

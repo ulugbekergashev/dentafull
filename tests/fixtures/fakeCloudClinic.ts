@@ -9,6 +9,7 @@ export const dataset: Record<string, any[]> = {
         ownerPhone: '+998901112233', startHour: 9, endHour: 19, enableReceipts: true, accessControl: '{"v":1}', cashShiftsPerDay: 1,
         username: 'smiledent', password: '$2a$10$secret', botToken: '123:AAA', aiApiKey: 'sk-secret', eskizEmail: 'x', status: 'Active',
     }],
+    branch: [{ id: 'br-1', clinicId: C, name: 'Chilonzor', address: 'Chilonzor 5', phone: null, status: 'Active', sortOrder: 0, createdAt: d('2026-09-01T09:00:00Z') }],
     serviceCategory: [
         { id: 'cat-ter', clinicId: C, name: 'Terapiya' },
         { id: 'cat-ort', clinicId: C, name: 'Ortopediya' },
@@ -28,7 +29,7 @@ export const dataset: Record<string, any[]> = {
         { id: 'tech-1', clinicId: C, name: 'Zubtex', phone: '+998900000004', status: 'Active', username: null, password: null },
     ],
     patient: [
-        { id: 'p1', clinicId: C, firstName: 'Vali', lastName: 'Aliyev', phone: '+998911111111', dob: '1990-01-01', gender: 'Male', status: 'Active', lastVisit: '2026-10-01', balance: 100000, doctorId: 'doc-1', avatarUrl: 'https://res.cloudinary.com/x/image/upload/v1/a.jpg', pinfl: '11111111111111', passport: 'AA1234567', telegramChatId: '555' },
+        { id: 'p1', clinicId: C, firstName: 'Vali', lastName: 'Aliyev', phone: '+998911111111', dob: '1990-01-01', gender: 'Male', status: 'Active', lastVisit: '2026-10-01', balance: 100000, doctorId: 'doc-1', avatarUrl: 'https://res.cloudinary.com/x/image/upload/v1/a.jpg', pinfl: '11111111111111', passport: 'AA1234567', telegramChatId: '555', branchId: 'br-1' },
         { id: 'p2', clinicId: C, firstName: 'Ali', lastName: 'Rustamov', phone: '+998922222222', dob: '1985-05-05', gender: 'Male', status: 'Active', lastVisit: 'Never', balance: 0, doctorId: 'doc-deleted' },
         { id: 'p3', clinicId: C, firstName: 'Ali', lastName: 'Rustamov', phone: '+998933333333', dob: '1980-02-02', gender: 'Male', status: 'Active', lastVisit: 'Never', balance: 0, doctorId: null },
         { id: 'p4', clinicId: C, firstName: 'Nigora', lastName: 'Karimova', phone: '+998944444444', dob: '1995-03-03', gender: 'Female', status: 'Active', lastVisit: '2026-09-20', balance: 0, doctorId: 'doc-2' },
