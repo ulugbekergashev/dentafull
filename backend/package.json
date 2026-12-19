@@ -9,6 +9,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "eval": "ts-node ai/evals/run.ts",
+    "test:leads": "node --test --require ts-node/register leadRules.test.ts",
     "test:instagram": "node --test --require ts-node/register instagram/test/instagram.test.ts instagram/test/sendpulse.test.ts",
     "eval:fast": "ts-node ai/evals/run.ts --concurrency 4 --delay 2000",
     "eval:guard": "ts-node ai/evals/guard.ts",

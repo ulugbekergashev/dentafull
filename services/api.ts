@@ -1230,6 +1230,14 @@ export const api = {
                 body: JSON.stringify(data),
             });
         },
+        deactivate: (id: string, transferTo: string[], includeClosed: boolean) =>
+            fetchJson<{ success: boolean; moved: number }>(`/superadmin/sales/${id}/deactivate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ transferTo, includeClosed }),
+            }),
+        activate: (id: string) =>
+            fetchJson<{ success: boolean }>(`/superadmin/sales/${id}/activate`, { method: 'POST' }),
         myClinics: () => {
             if (isDemoMode()) return Promise.resolve([]);
             return fetchJson<any[]>('/sales/clinics');
@@ -1240,7 +1248,7 @@ export const api = {
             if (isDemoMode()) return Promise.resolve([]);
             return fetchJson<any[]>('/admin/demo-requests');
         },
-        update: (id: string, data: { status?: string; notes?: string }) =>
+        update: (id: string, data: { status?: string; notes?: string; cancelReason?: string }) =>
             fetchJson<any>(`/admin/demo-requests/${id}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },

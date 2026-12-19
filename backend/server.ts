@@ -105,6 +105,7 @@ import { pinClinicFields, clinicRecordForbids, createPrismaGuardDb } from './sha
 const notif = require('./notifications');
 const doctorAlerts = require('./doctorAlerts');
 const { saveDemoRequest, earlierApplications } = require('./demoRequests');
+const { cleanCancelReason, planLeadTransfer } = require('./leadRules');
 const { createLeadSignals, cleanTrack } = require('./leadSignals');
 const cors = require('cors');
 const axios = require('axios');
@@ -337,6 +338,11 @@ const authenticateToken = (req: express.Request, res: express.Response, next: ex
             // tenglashtiriladi, boshqa klinika yozuviga id/patientId bo'yicha tegish rad etiladi.
             const foreignClinic = await enforceClinicBoundary(req, user);
             if (foreignClinic) { res.status(403).json({ error: foreignClinic }); return false; }
+            // Chiqarilgan sotuvchi: token hali amal qilsa ham darrov tizimdan chiqadi
+            if (user?.role === 'SALES_AGENT') {
+                const agent = await prisma.salesAgent.findUnique({ where: { id: String(user.salesAgentId || '') }, select: { status: true } });
+                if (agent?.status !== 'Active') { res.status(401).json({ error: 'Sotuvchi hisobi bloklangan' }); return false; }
+            }
             // Filialga bog'langan resepshn: filial har so'rovda bazadan olinadi (token emas) —
             // egasi xodimni boshqa filialga o'tkazsa, darhol kuchga kiradi.
             if (user?.role === 'RECEPTIONIST' && user?.receptionistId) {
@@ -5750,6 +5756,20 @@ const getHiddenLeads = async (): Promise<Record<string, string>> => {
     }
 };
 
+// "Bekor" sababi: { "<demoRequestId>": { "reason": "...", "at": "<ISO>", "by": "..." } }
+const LEAD_CANCEL_REASONS_KEY = 'demo_request_cancel_reasons';
+type LeadCancel = { reason: string; at: string; by: string };
+
+const getLeadCancelReasons = async (): Promise<Record<string, LeadCancel>> => {
+    try {
+        const raw = await getPlatformSetting(LEAD_CANCEL_REASONS_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+};
+
 // SUPER_ADMIN barcha lidlarni, SALES_AGENT esa faqat o'ziga biriktirilganini ko'radi.
 app.get('/api/admin/demo-requests', authenticateToken, requireRole('SUPER_ADMIN', 'SALES_AGENT'), async (req, res) => {
     try {
@@ -5758,6 +5778,7 @@ app.get('/api/admin/demo-requests', authenticateToken, requireRole('SUPER_ADMIN'
         const assignments = await getLeadAssignments();
         const callbacks = await getLeadCallbacks();
         const hidden = await getHiddenLeads();
+        const cancels = await getLeadCancelReasons();
         // Dublikat belgisi butun ro'yxat bo'yicha sanaladi — sotuvchi o'ziga
         // ko'rinmaydigan oldingi karta borligini ham bilsin
         const earlier = earlierApplications(rows);
@@ -5768,6 +5789,7 @@ app.get('/api/admin/demo-requests', authenticateToken, requireRole('SUPER_ADMIN'
             callbackNote: callbacks[r.id]?.note || null,
             duplicateOf: earlier[r.id] || 0,
             hidden: !!hidden[r.id],
+            cancelReason: cancels[r.id]?.reason || null,
         }));
         // "Inbox" — superadminning taqsimlash ustuni; sotuvchi uni ham, yashirilgan lidni ham ko'rmaydi
         res.json(user.role === 'SALES_AGENT'
@@ -5799,6 +5821,11 @@ app.put('/api/admin/demo-requests/:id', authenticateToken, requireRole('SUPER_AD
         if (status === 'Inbox' && user.role === 'SALES_AGENT') {
             return res.status(403).json({ error: 'Bu ustun faqat superadmin uchun' });
         }
+        // "Bekor" ga faqat sababi bilan o'tkaziladi
+        const cancelReason = status === 'Cancelled' ? cleanCancelReason(req.body.cancelReason) : null;
+        if (status === 'Cancelled' && !cancelReason) {
+            return res.status(400).json({ error: 'Bekor qilish sababini yozing' });
+        }
         if (status !== undefined) { params.push(status); sets.push(`"status"=$${params.length}`); }
         if (notes !== undefined) { params.push(notes); sets.push(`"notes"=$${params.length}`); }
         if (sets.length === 0) return res.json({ success: true });
@@ -5808,6 +5835,11 @@ app.put('/api/admin/demo-requests/:id', authenticateToken, requireRole('SUPER_AD
             `UPDATE "DemoRequest" SET ${sets.join(',')},"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=$${params.length}`,
             ...params
         );
+        if (cancelReason) {
+            const cancels = await getLeadCancelReasons();
+            cancels[req.params.id] = { reason: cancelReason, at: new Date().toISOString(), by: user.name || user.role };
+            await setPlatformSetting(LEAD_CANCEL_REASONS_KEY, JSON.stringify(cancels));
+        }
         res.json({ success: true });
         // Lid "O'ylamoqda" yoki "Oldi"ga o'tsa, Meta'ga "bu sifatli lid edi" degan signal ketadi
         if (typeof status === 'string') leadSignals.stageChanged(req.params.id, status);
@@ -5852,6 +5884,7 @@ app.put('/api/admin/demo-requests/:id/assign', authenticateToken, requireRole('S
         if (salesAgentId) {
             const agent = await prisma.salesAgent.findUnique({ where: { id: salesAgentId } });
             if (!agent) return res.status(404).json({ error: 'Sotuvchi topilmadi' });
+            if (agent.status !== 'Active') return res.status(400).json({ error: 'Bu sotuvchi bloklangan' });
         }
         // Faqat taqsimot ro'yxati yangilanadi; lidning o'ziga (DemoRequest) tegilmaydi.
         const assignments = await getLeadAssignments();
@@ -5966,6 +5999,11 @@ app.delete('/api/admin/demo-requests/:id', authenticateToken, requireRole('SUPER
     try {
         await prisma.$executeRawUnsafe(`DELETE FROM "DemoRequest" WHERE "id"=$1`, req.params.id);
         await leadSignals.leadDeleted(req.params.id);
+        const cancels = await getLeadCancelReasons();
+        if (cancels[req.params.id]) {
+            delete cancels[req.params.id];
+            await setPlatformSetting(LEAD_CANCEL_REASONS_KEY, JSON.stringify(cancels));
+        }
         const callbacks = await getLeadCallbacks();
         if (callbacks[req.params.id]) {
             delete callbacks[req.params.id];
@@ -8957,6 +8995,50 @@ app.get('/api/superadmin/sales', authenticateToken, async (req, res) => {
         res.json(formatted);
     } catch (error: any) {
         res.status(500).json({ error: 'Sotuvchilarni yuklashda xatolik: ' + error.message });
+    }
+});
+
+// Sotuvchini chiqarish: lidlari boshqalarga bo'linadi, hisobi bloklanadi. O'chirilmaydi —
+// ulagan klinikalari va sotuv tarixi unga bog'liq. { transferTo: string[], includeClosed }
+app.post('/api/superadmin/sales/:id/deactivate', authenticateToken, requireRole('SUPER_ADMIN'), async (req, res) => {
+    try {
+        const id = String(req.params.id);
+        const agent = await prisma.salesAgent.findUnique({ where: { id } });
+        if (!agent) return res.status(404).json({ error: 'Sotuvchi topilmadi' });
+
+        const wanted: string[] = Array.isArray(req.body?.transferTo)
+            ? [...new Set<string>(req.body.transferTo.filter((x: any) => typeof x === 'string' && x !== id))]
+            : [];
+        const active = await prisma.salesAgent.findMany({ where: { id: { in: wanted }, status: 'Active' }, select: { id: true } });
+        if (active.length !== wanted.length) {
+            return res.status(400).json({ error: "Tanlangan sotuvchilardan biri topilmadi yoki bloklangan" });
+        }
+
+        const rows: any[] = await prisma.$queryRawUnsafe(`SELECT "id","status" FROM "DemoRequest" ORDER BY "createdAt" DESC`);
+        const plan = planLeadTransfer(await getLeadAssignments(), rows, id, wanted, req.body?.includeClosed === true);
+        await setPlatformSetting(LEAD_ASSIGNMENTS_KEY, JSON.stringify(plan.assignments));
+        // 'Inbox' statusida qolgan lid yangi sotuvchiga ko'rinmaydi
+        if (wanted.length > 0) {
+            for (const leadId of plan.movedIds) {
+                await prisma.$executeRawUnsafe(
+                    `UPDATE "DemoRequest" SET "status"='New',"updatedAt"=CURRENT_TIMESTAMP WHERE "id"=$1 AND "status"='Inbox'`,
+                    leadId
+                );
+            }
+        }
+        await prisma.salesAgent.update({ where: { id }, data: { status: 'Blocked' } });
+        res.json({ success: true, moved: plan.movedIds.length });
+    } catch (error: any) {
+        res.status(500).json({ error: 'Sotuvchini chiqarishda xatolik: ' + error.message });
+    }
+});
+
+app.post('/api/superadmin/sales/:id/activate', authenticateToken, requireRole('SUPER_ADMIN'), async (req, res) => {
+    try {
+        await prisma.salesAgent.update({ where: { id: String(req.params.id) }, data: { status: 'Active' } });
+        res.json({ success: true });
+    } catch (error: any) {
+        res.status(500).json({ error: 'Sotuvchini qaytarishda xatolik: ' + error.message });
     }
 });
 

@@ -2131,7 +2131,7 @@ export const translations = {
     "auto.Hali so'rovlar yo'q": "Hali so'rovlar yo'q",
     'auto.Facebook sahifasi va tashqi manba (yuboraman.uz) kaliti': 'Facebook sahifasi va tashqi manba (yuboraman.uz) kaliti',
     'auto.Yangi lidlar': 'Yangi lidlar',
-    "auto.Bog'lashildi": "Bog'lashildi",
+    "auto.Bog'lashildi": "Bog'lanildi",
     "auto.O'ylamoqda": "O'ylamoqda",
     'auto.Oldi': 'Oldi',
     'auto.Bugun': 'Bugun',

@@ -554,11 +554,86 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
          return;
       }
 
-      setDemoRequests(prev => prev.map((r: any) => r.id === leadId ? { ...r, status: stage } : r));
-      api.demoRequests.update(leadId, { status: stage }).catch(() => {
+      // "Bekor" — avval sabab so'raladi, karta sabab saqlangandagina ko'chadi
+      if (stage === 'Cancelled') {
+         setCancelLead(lead);
+         setCancelChoice('');
+         setCancelText('');
+         return;
+      }
+
+      saveLeadStage(lead, stage);
+   };
+
+   const saveLeadStage = (lead: any, stage: string, cancelReason?: string) => {
+      const patch = cancelReason ? { status: stage, cancelReason } : { status: stage };
+      setDemoRequests(prev => prev.map((r: any) => r.id === lead.id ? { ...r, ...patch } : r));
+      api.demoRequests.update(lead.id, patch).catch((err: any) => {
          // Saqlanmasa eski holatga qaytaramiz — ekranda yolg'on raqam turmasin
-         setDemoRequests(prev => prev.map((r: any) => r.id === leadId ? { ...r, status: lead.status } : r));
+         setDemoRequests(prev => prev.map((r: any) => r.id === lead.id ? { ...r, status: lead.status, cancelReason: lead.cancelReason } : r));
+         alert(err?.message || 'Saqlashda xatolik');
       });
+   };
+
+   // --- "Bekor" sababi ---
+   const CANCEL_REASONS = ['Qimmat', 'Boshqa dasturdan foydalanadi', 'Hozir kerak emas', "Javob bermay qo'ydi", "Adashib ariza qoldirgan", 'Boshqa'];
+   const [cancelLead, setCancelLead] = useState<any | null>(null);
+   const [cancelChoice, setCancelChoice] = useState('');
+   const [cancelText, setCancelText] = useState('');
+   const cancelDetail = cancelText.trim();
+   const cancelReasonValue = cancelChoice === 'Boshqa'
+      ? cancelDetail
+      : cancelChoice && [cancelChoice, cancelDetail].filter(Boolean).join(' — ');
+
+   const confirmCancelLead = () => {
+      if (!cancelLead || !cancelReasonValue) return;
+      saveLeadStage(cancelLead, 'Cancelled', cancelReasonValue);
+      setCancelLead(null);
+   };
+
+   // --- Sotuvchini chiqarish / qaytarish ---
+   const [removeAgent, setRemoveAgent] = useState<any | null>(null);
+   const [transferTo, setTransferTo] = useState<string[]>([]);
+   const [transferClosed, setTransferClosed] = useState(false);
+   const [removeSaving, setRemoveSaving] = useState(false);
+   /** null — hali yuklanmoqda */
+   const [removeLeads, setRemoveLeads] = useState<any[] | null>(null);
+
+   const openRemoveAgent = (agent: any) => {
+      setRemoveAgent(agent);
+      setTransferTo([]);
+      setTransferClosed(false);
+      setRemoveLeads(null);
+      api.demoRequests.getAll()
+         .then(rows => setRemoveLeads(rows.filter((r: any) => r.salesAgentId === agent.id)))
+         .catch((err: any) => { setRemoveAgent(null); alert(err?.message || 'Lidlarni yuklashda xatolik'); });
+   };
+
+   const isClosedLead = (r: any) => r.status === 'Booked' || r.status === 'Cancelled';
+   const movingCount = (removeLeads || []).filter((r: any) => transferClosed || !isClosedLead(r)).length;
+
+   const confirmRemoveAgent = async () => {
+      if (!removeAgent) return;
+      setRemoveSaving(true);
+      try {
+         await api.sales.deactivate(removeAgent.id, transferTo, transferClosed);
+         setRemoveAgent(null);
+         loadSalesAgents();
+      } catch (err: any) {
+         alert(err?.message || 'Sotuvchini chiqarishda xatolik');
+      } finally {
+         setRemoveSaving(false);
+      }
+   };
+
+   const activateAgent = async (agent: any) => {
+      if (!window.confirm(`${agent.name} qayta faollashtirilsinmi?`)) return;
+      try {
+         await api.sales.activate(agent.id);
+         loadSalesAgents();
+      } catch (err: any) {
+         alert(err?.message || 'Sotuvchini qaytarishda xatolik');
+      }
    };
    // Sales Agents State
    const [salesAgents, setSalesAgents] = useState<any[]>([]);
@@ -1732,12 +1807,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                            <th className="p-4 font-medium text-gray-500 text-center">{t('auto.Biriktirilgan Klinikalar')}</th>
                            <th className="p-4 font-medium text-gray-500">{t('auto.Yaratilgan Sana')}</th>
                            <th className="p-4 font-medium text-gray-500">{t('auto.Holat')}</th>
+                           <th className="p-4" />
                         </tr>
                      </thead>
                      <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
                         {salesAgents.length === 0 ? (
                            <tr>
-                              <td colSpan={6} className="p-8 text-center text-gray-500">
+                              <td colSpan={7} className="p-8 text-center text-gray-500">
                                  {t('auto.Sotuvchilar mavjud emas')}
                               </td>
                            </tr>
@@ -1761,6 +1837,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                                  </td>
                                  <td className="p-4">
                                     <Badge status={agent.status === 'Active' ? 'active' : 'blocked'} />
+                                 </td>
+                                 <td className="p-4 text-right">
+                                    {agent.status === 'Active'
+                                       ? <Button variant="secondary" onClick={() => openRemoveAgent(agent)}>Chiqarish</Button>
+                                       : <Button variant="secondary" onClick={() => activateAgent(agent)}>Qaytarish</Button>}
                                  </td>
                               </tr>
                            ))
@@ -2006,6 +2087,12 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                               </button>
                            </div>
 
+                           {leadStage(req) === 'Cancelled' && req.cancelReason && (
+                              <p className="mb-3 px-2.5 py-1.5 rounded-lg text-xs bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-300 break-words">
+                                 <span className="font-bold">Sababi:</span> {req.cancelReason}
+                              </p>
+                           )}
+
                            {/* Lidni sotuvchiga taqsimlash. Superadmin o'zgartiradi, sotuvchi faqat
                                o'ziga biriktirilganini ko'radi (backend baribir tekshiradi). */}
                            {!salesAgentMode && (
@@ -2031,7 +2118,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                                     }`}
                                  >
                                     <option value="">{t('auto.Taqsimlanmagan')}</option>
-                                    {salesAgents.map((a: any) => (
+                                    {salesAgents.filter((a: any) => a.status === 'Active' || a.id === req.salesAgentId).map((a: any) => (
                                        <option key={a.id} value={a.id}>{a.name}</option>
                                     ))}
                                  </select>
@@ -2436,6 +2523,98 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   <Button onClick={saveLeadNote} disabled={noteSaving}>{noteSaving ? 'Saqlanmoqda...' : 'Saqlash'}</Button>
                </div>
             </div>
+         </Modal>
+
+         {/* "Bekor" sababi — yozilmaguncha lid ko'chmaydi */}
+         <Modal isOpen={!!cancelLead} onClose={() => setCancelLead(null)} title="Nega bekor bo'ldi?">
+            <div className="space-y-3">
+               <p className="text-sm text-gray-500 dark:text-gray-400">
+                  <span className="font-semibold text-gray-900 dark:text-white">{cancelLead?.name}</span>
+                  {cancelLead?.phone ? ` · ${cancelLead.phone}` : ''}
+               </p>
+               <div className="flex flex-wrap gap-2">
+                  {CANCEL_REASONS.map(reason => (
+                     <button
+                        key={reason}
+                        type="button"
+                        onClick={() => setCancelChoice(reason)}
+                        aria-pressed={cancelChoice === reason}
+                        className={`px-3 py-1.5 rounded-lg text-sm border transition-colors ${cancelChoice === reason
+                           ? 'border-red-500 bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                           : 'border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'}`}
+                     >
+                        {reason}
+                     </button>
+                  ))}
+               </div>
+               <textarea
+                  rows={3}
+                  maxLength={250}
+                  value={cancelText}
+                  onChange={e => setCancelText(e.target.value)}
+                  placeholder={cancelChoice === 'Boshqa' ? 'Sababini yozing (majburiy)' : 'Izoh (ixtiyoriy)'}
+                  className="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-primary/20 outline-none resize-y"
+               />
+               <div className="flex justify-end gap-2">
+                  <Button variant="secondary" onClick={() => setCancelLead(null)}>Ortga</Button>
+                  <Button onClick={confirmCancelLead} disabled={!cancelReasonValue}>Bekorga o'tkazish</Button>
+               </div>
+            </div>
+         </Modal>
+
+         {/* Sotuvchini chiqarish va lidlarini bo'lish */}
+         <Modal isOpen={!!removeAgent} onClose={() => setRemoveAgent(null)} title="Sotuvchini chiqarish">
+            {(() => {
+               const others = salesAgents.filter((a: any) => a.status === 'Active' && a.id !== removeAgent?.id);
+               const closedCount = (removeLeads || []).filter(isClosedLead).length;
+               return (
+                  <div className="space-y-4 text-sm text-gray-600 dark:text-gray-300">
+                     <p>
+                        <span className="font-semibold text-gray-900 dark:text-white">{removeAgent?.name}</span> tizimga kira olmaydi.
+                        Ulagan klinikalari va tarixi saqlanadi.
+                     </p>
+                     {removeLeads === null ? (
+                        <p className="text-gray-400">Lidlar yuklanmoqda...</p>
+                     ) : (
+                        <>
+                           <p>Ochiq lidlar: <b>{removeLeads.length - closedCount}</b> · Oldi va Bekor: <b>{closedCount}</b></p>
+                           <div>
+                              <p className="mb-2 font-medium text-gray-900 dark:text-white">Lidlari kimga bo'lib berilsin?</p>
+                              {others.length === 0 ? (
+                                 <p className="text-gray-400">Boshqa faol sotuvchi yo'q.</p>
+                              ) : others.map((a: any) => (
+                                 <label key={a.id} className="flex items-center gap-2 py-1 cursor-pointer">
+                                    <input
+                                       type="checkbox"
+                                       checked={transferTo.includes(a.id)}
+                                       onChange={e => setTransferTo(prev => e.target.checked ? [...prev, a.id] : prev.filter(x => x !== a.id))}
+                                    />
+                                    {a.name}
+                                 </label>
+                              ))}
+                           </div>
+                           {closedCount > 0 && (
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                 <input type="checkbox" checked={transferClosed} onChange={e => setTransferClosed(e.target.checked)} />
+                                 Oldi va Bekor lidlarni ham o'tkazish
+                              </label>
+                           )}
+                           <p className="px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-800">
+                              {transferTo.length > 0
+                                 ? `${movingCount} ta lid ${transferTo.length} ta sotuvchiga teng bo'linadi.`
+                                 : `Hech kim tanlanmadi: ${movingCount} ta lid "Taqsimlanmagan" ga qaytadi.`}
+                           </p>
+                        </>
+                     )}
+                     <div className="flex justify-end gap-2">
+                        <Button variant="secondary" onClick={() => setRemoveAgent(null)} disabled={removeSaving}>Ortga</Button>
+                        <Button onClick={confirmRemoveAgent} disabled={removeSaving || removeLeads === null}>
+                           {removeSaving ? 'Saqlanmoqda...' : 'Chiqarish'}
+                        </Button>
+                     </div>
+                  </div>
+               );
+            })()}
          </Modal>
 
          {/* Qayta qo'ng'iroqni rejalashtirish */}
@@ -2861,7 +3040,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                               onChange={(e) => setEditClinicData({ ...editClinicData, salesAgentId: e.target.value })}
                               options={[
                                  { value: '', label: 'Biriktirilmagan' },
-                                 ...salesAgents.map((a: any) => ({ value: a.id, label: `${a.name} (@${a.username})` }))
+                                 ...salesAgents.filter((a: any) => a.status === 'Active' || a.id === editClinicData.salesAgentId).map((a: any) => ({ value: a.id, label: `${a.name} (@${a.username})` }))
                               ]}
                            />
                            <p className="text-xs text-gray-500">
