@@ -44,6 +44,25 @@ export const validWebhookSignature = (rawBody: Buffer, header: string | undefine
     return sameText(String(header), expected);
 };
 
+/** Imzolangan so'rov shundan eski bo'lsa — qabul qilinmaydi (ushlab olib qayta yuborishdan himoya) */
+const STANDARD_WEBHOOK_MAX_AGE_SEC = 300;
+
+export interface StandardWebhookHeaders { id?: string; timestamp?: string; signature?: string }
+
+/**
+ * Standard Webhooks imzosi (Zernio v2): "v1," + base64 HMAC-SHA256("{id}.{vaqt}.{xom tana}").
+ * Kalit — "whsec_" dan keyingi base64 baytlar. Sarlavhada bir nechta imzo bo'lishi mumkin.
+ */
+export const validStandardWebhook = (rawBody: Buffer, h: StandardWebhookHeaders, secret: string, now = Date.now()): boolean => {
+    if (!h.id || !h.timestamp || !h.signature || !secret) return false;
+    const age = Math.abs(now / 1000 - Number(h.timestamp));
+    if (!Number.isFinite(age) || age > STANDARD_WEBHOOK_MAX_AGE_SEC) return false;
+    const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+    if (!key.length) return false;
+    const expected = `v1,${createHmac('sha256', key).update(`${h.id}.${h.timestamp}.`).update(rawBody).digest('base64')}`;
+    return h.signature.split(' ').some(part => sameText(part, expected));
+};
+
 /** Meta signed_request (deauthorize, data deletion): "<imzo>.<payload>", ikkalasi base64url */
 export const readSignedRequest = (signed: unknown, appSecret: string): Record<string, any> | null => {
     const [sig, payload] = String(signed || '').split('.');

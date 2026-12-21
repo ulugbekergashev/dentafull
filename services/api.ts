@@ -1,4 +1,4 @@
-import { Branch, Patient, Appointment, Transaction, Expense, Doctor, Receptionist, Clinic, SubscriptionPlan, Service, ServiceCategory, ICD10Code, PatientDiagnosis, InventoryItem, InventoryLog, Lead, LeadApiKeyInfo, MetaSignalsStatus, InstallmentPlan, MessageTemplate, AutomationRule, MessageLog, MessageChannel, BulkSendStatus, TriggerDescriptor, AudienceSegment, AudiencePreview, SegmentFieldDescriptor, SavedSegment, StaffNotification, CashRegisterDay, CashMovement, CashAuditLog, AuditLogEntry, AuditLogQuery, Recall, DhpStatus, DhpTestResult, CallLog, CallLogChange, FlowLog, TicketLog, ServiceRequirement, VisitRequirements, LabOrder, PaymentMethod } from '../types';
+import { Branch, Patient, Appointment, Transaction, Expense, Doctor, Receptionist, Clinic, SubscriptionPlan, Service, ServiceCategory, ICD10Code, PatientDiagnosis, InventoryItem, InventoryLog, Lead, LeadApiKeyInfo, MetaSignalsStatus, SalesInstagramMode, SalesInstagramStatus, InstallmentPlan, MessageTemplate, AutomationRule, MessageLog, MessageChannel, BulkSendStatus, TriggerDescriptor, AudienceSegment, AudiencePreview, SegmentFieldDescriptor, SavedSegment, StaffNotification, CashRegisterDay, CashMovement, CashAuditLog, AuditLogEntry, AuditLogQuery, Recall, DhpStatus, DhpTestResult, CallLog, CallLogChange, FlowLog, TicketLog, ServiceRequirement, VisitRequirements, LabOrder, PaymentMethod } from '../types';
 import { addDaysISO, applyCallChange } from '../utils/desk';
 import { formatDateToISO } from '../utils/dateUtils';
 import { DEMO_SEED_VERSION } from './demoSeed';
@@ -1325,6 +1325,18 @@ export const api = {
             if (isDemoMode()) return Promise.resolve({ success: true as const });
             return fetchJson<{ success: true }>('/admin/lead-api-key', { method: 'DELETE' });
         },
+    },
+    // DentaCRM'ning o'z Instagram'iga AI javobi (Zernio). Kalit serverda qoladi, qaytarilmaydi.
+    adminSalesInstagram: {
+        status: () => {
+            if (isDemoMode()) return Promise.resolve<SalesInstagramStatus>({ connected: false, username: null, mode: 'off', testChats: 0, problem: null, connectedAt: null, lastEventAt: null });
+            return fetchJson<SalesInstagramStatus>('/admin/instagram-sales');
+        },
+        connect: (apiKey: string) =>
+            fetchJson<SalesInstagramStatus>('/admin/instagram-sales', { method: 'PUT', body: JSON.stringify({ apiKey }) }),
+        setMode: (mode: SalesInstagramMode) =>
+            fetchJson<SalesInstagramStatus>('/admin/instagram-sales', { method: 'PUT', body: JSON.stringify({ mode }) }),
+        disconnect: () => fetchJson<SalesInstagramStatus>('/admin/instagram-sales', { method: 'DELETE' }),
     },
     // Meta'ga lid sifati haqida signal (Conversions API). Token serverda qoladi —
     // bu yerga faqat ulangan-ulanmagani va oxirgi yuborish natijasi qaytadi.

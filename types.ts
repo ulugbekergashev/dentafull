@@ -864,6 +864,19 @@ export interface LeadApiKeyInfo {
   endpoint: string;
 }
 
+/** DentaCRM'ning o'z Instagram'i: AI kimga javob beradi */
+export type SalesInstagramMode = 'off' | 'test' | 'all';
+
+export interface SalesInstagramStatus {
+  connected: boolean;
+  username: string | null;
+  mode: SalesInstagramMode;
+  testChats: number;
+  problem: string | null;
+  connectedAt: string | null;
+  lastEventAt: string | null;
+}
+
 /** Meta'ga lid signallari holati (SuperAdmin > Lidlar). Token bu yerga hech qachon kelmaydi. */
 export interface MetaSignalsStatus {
   connected: boolean;

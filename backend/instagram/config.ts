@@ -20,14 +20,21 @@ export interface InstagramConfig {
 
 const trimSlash = (s: string) => s.replace(/\/+$/, '');
 
+/**
+ * Backend'ning ochiq manzili (webhook va OAuth shu yerga keladi).
+ * Railway o'zi RAILWAY_PUBLIC_DOMAIN beradi — alohida o'zgaruvchi yozish shart emas.
+ * Meta'ga yozilgan manzil bilan bir xil bo'lishi shart, shuning uchun Railway domeni
+ * PUBLIC_API_BASE_URL'dan oldin (u eski/boshqa domenga qo'yilgan bo'lishi mumkin).
+ */
+export const readPublicApiUrl = (env: NodeJS.ProcessEnv = process.env): string => {
+    const railway = env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : '';
+    return trimSlash(String(env.IG_PUBLIC_API_URL || railway || env.PUBLIC_API_BASE_URL || '').trim());
+};
+
 export const readInstagramConfig = (env: NodeJS.ProcessEnv = process.env): InstagramConfig | null => {
     const appId = String(env.IG_APP_ID || '').trim();
     const appSecret = String(env.IG_APP_SECRET || '').trim();
-    // Railway o'zi RAILWAY_PUBLIC_DOMAIN beradi — alohida o'zgaruvchi yozish shart emas.
-    // Meta'ga yozilgan manzil bilan bir xil bo'lishi shart, shuning uchun Railway domeni
-    // PUBLIC_API_BASE_URL'dan oldin (u eski/boshqa domenga qo'yilgan bo'lishi mumkin).
-    const railway = env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : '';
-    const publicApiUrl = trimSlash(String(env.IG_PUBLIC_API_URL || railway || env.PUBLIC_API_BASE_URL || '').trim());
+    const publicApiUrl = readPublicApiUrl(env);
     if (!appId || !appSecret || !publicApiUrl) return null;
     return {
         appId,
@@ -47,3 +54,5 @@ export const INSTAGRAM_SCOPES = 'instagram_business_basic,instagram_business_man
 
 export const INSTAGRAM_WEBHOOK_PATH = '/api/instagram/webhook';
 export const INSTAGRAM_CALLBACK_PATH = '/api/instagram/callback';
+/** Zernio xabarlari (DentaCRM'ning o'z Instagram'i) shu yerga keladi */
+export const ZERNIO_WEBHOOK_PATH = '/api/instagram/zernio';

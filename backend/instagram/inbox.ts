@@ -40,15 +40,15 @@ export interface InboxDeps {
     /** AI jurnalidagi belgi */
     aiLabel?: string;
     /**
-     * Javobdan oldin suhbatni manbadan yangilash (webhook'siz manba: egasi bu orada o'zi yozgan
-     * bo'lishi mumkin — u ko'rinmasa AI eski savolga ikkinchi marta javob beradi)
+     * AI shu odamning shu paytdagi xabariga javob bera oladimi (sinov rejimi: faqat sinov suhbatlari).
+     * Berilmasa — hammaga. Javob ketishidan oldin yana so'raladi: AI o'ylayotganda o'chirib qo'yilgan bo'lishi mumkin
      */
-    refreshThread?(clinicId: string, igsid: string): Promise<void>;
+    mayReply?(clinicId: string, igsid: string, messageAt: Date): Promise<boolean>;
     debounceMs?: number;
     now?: () => number;
 }
 
-/** Webhook'siz manbadan (masalan, SendPulse) kelgan bitta xabar */
+/** Meta'dan boshqa manbadan (Zernio) kelgan bitta xabar */
 export interface IncomingMessage {
     igsid: string;
     mid: string;
@@ -104,6 +104,7 @@ export const createInbox = (deps: InboxDeps) => {
         const history = await deps.store.thread(acc.clinicId, igsid, 12);
         const last = history[history.length - 1];
         if (!last || last.direction !== 'in') return { ok: false, why: 'oxirgi xabar mijozniki emas' };
+        if (deps.mayReply && !(await deps.mayReply(acc.clinicId, igsid, last.createdAt))) return { ok: false, why: 'rejim ruxsat bermaydi' };
         if (t - last.createdAt.getTime() > REPLY_WINDOW_MS) return { ok: false, why: '24 soat o\'tgan' };
         if (await deps.store.countSince(acc.clinicId, igsid, 'owner', new Date(t - OWNER_PAUSE_MS)) > 0) return { ok: false, why: 'xodim o\'zi javob beryapti' };
         const aiCount = await deps.store.countSince(acc.clinicId, igsid, 'ai', new Date(t - HOUR_MS));
@@ -115,7 +116,6 @@ export const createInbox = (deps: InboxDeps) => {
     const replyNow = async (clinicId: string, igsid: string): Promise<void> => {
         const acc = await deps.store.accountByClinic(clinicId);
         if (!acc) return;
-        if (deps.refreshThread) await deps.refreshThread(clinicId, igsid);
         const decision = await shouldReply(acc, igsid);
         if (!decision.ok) return;
         const history = await deps.store.thread(clinicId, igsid, 12);
@@ -137,6 +137,8 @@ export const createInbox = (deps: InboxDeps) => {
         const [latest] = await deps.store.thread(clinicId, igsid, 1);
         const unchanged = latest && latest.direction === 'in' && latest.createdAt.getTime() === lastBefore.createdAt.getTime() && latest.text === lastBefore.text;
         if (!unchanged) return;
+        const current = await deps.store.accountByClinic(clinicId);
+        if (!current?.autoReply || (deps.mayReply && !(await deps.mayReply(clinicId, igsid, lastBefore.createdAt)))) return;
         // Uzun javob bir nechta xabarga bo'linadi — har bir qismning aks-sadosi tanilishi kerak
         for (const part of splitForInstagram(reply)) rememberSent(clinicId, igsid, part);
         let parts: { text: string; mid: string | null }[];
@@ -211,7 +213,7 @@ export const createInbox = (deps: InboxDeps) => {
 
     return {
         /**
-         * Webhook'siz manbadan kelgan xabar (SendPulse so'rovi). Bir xabar qayta kelsa (mid) — e'tiborsiz.
+         * Meta'dan boshqa manbadan kelgan xabar (Zernio). Bir xabar qayta kelsa (mid) — e'tiborsiz.
          * owner — egasi yoki operator o'zi yozgan javob: AI shu suhbatda biroz jim turadi.
          */
         async ingest(acc: IgAccount, m: IncomingMessage): Promise<void> {

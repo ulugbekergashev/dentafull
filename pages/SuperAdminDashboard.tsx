@@ -27,6 +27,7 @@ const countLeadRepeats = (notes?: string | null) =>
    (notes || '').split('\n').filter(line => line.startsWith(LEAD_REPEAT_MARK)).length;
 import { useLanguage } from '../context/LanguageContext';
 import { MetaSignalsPanel } from '../components/MetaSignalsPanel';
+import { SalesInstagramPanel } from '../components/SalesInstagramPanel';
 import { api } from '../services/api';
 import { tLabel, tPlanFeature } from '../i18n/labels';
 
@@ -2389,6 +2390,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                    deyarli ochilmaydi. Lekin u ekran yuqorisidan katta joy
                    egallab, asosiy ish maydonini — lidlar taxtasini — pastga
                    surib yuborardi. Endi yig'ilgan holda turadi. */}
+               {!salesAgentMode && <SalesInstagramPanel />}
+
                {!salesAgentMode && <MetaSignalsPanel />}
 
                {!salesAgentMode && !leadApiOpen && (

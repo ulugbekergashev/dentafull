@@ -249,8 +249,9 @@ const jsonBodyLarge = express.json({ limit: '2mb' });
 // xatosi bilan javob kutadi: tanani payme/routes.ts o'zi o'qiydi.
 // Express yo'llari katta-kichik harf va oxirgi "/" ga qaramaydi — bu tekshiruv ham shunday.
 const PAYME_RPC_PATH = /^\/api\/payme\/?$/i;
-// /api/instagram/webhook — Meta imzosi xom tanadan hisoblanadi: tanani instagram/routes.ts o'zi o'qiydi.
-const INSTAGRAM_WEBHOOK_RE = /^\/api\/instagram\/webhook\/?$/i;
+// /api/instagram/webhook (Meta) va /api/instagram/zernio — imzo xom tanadan hisoblanadi:
+// tanani instagram/routes.ts va instagram/salesRoutes.ts o'zi o'qiydi.
+const INSTAGRAM_WEBHOOK_RE = /^\/api\/instagram\/(webhook|zernio)\/?$/i;
 app.use((req, res, next) => (req.path === PATIENT_IMPORT_PATH || PAYME_RPC_PATH.test(req.path) || INSTAGRAM_WEBHOOK_RE.test(req.path) ? next() : jsonBody(req, res, next)));
 // Tashqi lid manbalari ko'pincha oddiy forma (x-www-form-urlencoded) yuboradi —
 // JSON'dan tashqari uni ham qabul qilamiz.
@@ -10314,10 +10315,12 @@ if (instagram.cfg) {
     }, { timezone: 'Asia/Tashkent' });
 }
 
-// ─── DentaCRM'ning o'z Instagram'i (sotuv) — SendPulse orqali ─────────────────
-// Meta ilovasisiz: @Instagram SendPulse'ga ulangan, SuperAdmin API kalitini kiritadi.
+// ─── DentaCRM'ning o'z Instagram'i (sotuv) — Zernio orqali ────────────────────
+// O'z Meta ilovamizsiz: @Instagram Zernio'ga ulangan, SuperAdmin API kalitini kiritadi.
 // Yozganlarga AI DentaCRM sotuv menejeri sifatida javob beradi; raqam → SuperAdmin > Lidlar.
-const { createSalesInstagram } = require('./instagram/sendpulse');
+const { createSalesInstagram } = require('./instagram/salesInstagram');
+const { registerSalesInstagramRoutes } = require('./instagram/salesRoutes');
+const { readPublicApiUrl } = require('./instagram/config');
 const { salesProfile, salesSystemPrompt } = require('./instagram/sales');
 const SALES_PLANS_TTL_MS = 10 * 60 * 1000;
 let salesPlansCache: { at: number; text: string } | null = null;
@@ -10325,6 +10328,7 @@ const salesInstagram = createSalesInstagram({
     store: instagram.store,
     getSetting: getPlatformSetting,
     setSetting: setPlatformSetting,
+    publicApiUrl: readPublicApiUrl(),
     ai: { chat: aiChat },
     systemPrompt: salesSystemPrompt,
     profile: async () => {
@@ -10351,23 +10355,7 @@ const salesInstagram = createSalesInstagram({
 });
 salesInstagram.start();
 
-app.get('/api/admin/instagram-sales', authenticateToken, requireRole('SUPER_ADMIN'), async (_req: any, res: any) => {
-    res.json(await salesInstagram.status());
-});
-app.put('/api/admin/instagram-sales', authenticateToken, requireRole('SUPER_ADMIN'), async (req: any, res: any) => {
-    try {
-        const { apiKey, autoReply } = req.body || {};
-        if (typeof apiKey === 'string' && apiKey.trim()) await salesInstagram.connect(apiKey);
-        if (typeof autoReply === 'boolean') await salesInstagram.setAutoReply(autoReply);
-        res.json(await salesInstagram.status());
-    } catch (e: any) {
-        res.status(400).json({ error: e?.message || 'SendPulse ulanmadi' });
-    }
-});
-app.delete('/api/admin/instagram-sales', authenticateToken, requireRole('SUPER_ADMIN'), async (_req: any, res: any) => {
-    await salesInstagram.disconnect();
-    res.json(await salesInstagram.status());
-});
+registerSalesInstagramRoutes(app, salesInstagram, [authenticateToken, requireRole('SUPER_ADMIN')]);
 
 // Oldindan ogohlantirish (obuna tugashi, bot o'chgani, ketmagan xabarlar) —
 // har soatda; ish soatlaridan tashqarida o'zi jim turadi (support/proactive.ts).
