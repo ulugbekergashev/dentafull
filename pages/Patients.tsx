@@ -3,6 +3,7 @@ import { findUnbilledVisits } from '../utils/unpaid';
 import { buildDebtors } from '../backend/shared/debtRules';
 import { Card, Button, Input, Badge, Modal, Select } from '../components/Common';
 import { StatCard } from '../components/StatCard';
+import { Pager } from '../components/Pager';
 import { RegionDistrictSelect } from '../components/RegionDistrictSelect';
 import { Search, Plus, Eye, Trash2, Loader2, Download, Upload, Filter, UserCheck, AlertCircle, ChevronDown, Cake, Wallet, Users as UsersIcon, UserPlus as UserPlusIcon, Activity, MapPin } from 'lucide-react';
 import { Patient, Doctor, Appointment, Transaction, Clinic, Branch, InstallmentPlan, Service } from '../types';
@@ -14,6 +15,9 @@ import { CompletenessFilter, PATIENT_GAP_LABELS, districtName, matchesCompletene
 import * as XLSX from 'xlsx';
 import { usePerms } from '../context/PermissionsContext';
 import { PatientImportModal } from '../components/PatientImportModal';
+
+/** Bir sahifadagi qatorlar: minglab bemor birdaniga chizilsa, bo'lim ochilishi va formaga yozish qotadi */
+const PAGE_SIZE = 50;
 
 interface PatientsProps {
   userRole: string;
@@ -207,6 +211,18 @@ export const Patients: React.FC<PatientsProps> = ({
     });
   }, [patients, searchTerm, filterStatus, filterGender, filterDoctor, filterBranch, filterDateFrom, filterDateTo, filterCompleteness, activeStatFilter, appointments, transactions, debtorIds, waitingIds]);
 
+  // Sahifa raqami tanlangan filtrga bog'langan: qidiruv yoki filtr o'zgarsa birinchi sahifaga qaytadi
+  const filterKey = [searchTerm, filterStatus, filterGender, filterDoctor, filterBranch, filterDateFrom, filterDateTo, filterCompleteness, activeStatFilter].join('|');
+  const [pageState, setPageState] = useState({ filterKey, page: 0 });
+  if (pageState.filterKey !== filterKey) setPageState({ filterKey, page: 0 });
+  const lastPage = Math.max(0, Math.ceil(filteredPatients.length / PAGE_SIZE) - 1);
+  const page = Math.min(pageState.page, lastPage);
+  const tableRef = useRef<HTMLDivElement>(null);
+  const changePage = (next: number) => {
+    setPageState({ filterKey, page: next });
+    tableRef.current?.scrollIntoView({ block: 'start' });
+  };
+
   // Filtr ro'yxatida har bir holat yonida soni — hisobot shu yerning o'zida ko'rinadi
   const completenessCounts = useMemo(() => ({
     incomplete: patients.filter(p => matchesCompleteness(p, 'incomplete')).length,
@@ -350,6 +366,7 @@ export const Patients: React.FC<PatientsProps> = ({
       }
 
       setIsAddModalOpen(false);
+      setPageState({ filterKey, page: 0 }); // yangi bemor ro'yxat boshida turadi
       setFormData({ firstName: '', lastName: '', phone: '', dob: '', gender: 'Male', medicalHistory: '', address: '', secondaryPhone: '', doctorId: '', pinfl: '', passport: '', regionCode: '', districtCode: '', branchId: '' });
       setSelectedPhoto(null);
     } catch {
@@ -598,6 +615,7 @@ export const Patients: React.FC<PatientsProps> = ({
       </Card>
 
       {/* Table */}
+      <div ref={tableRef} className="scroll-mt-32">
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -617,7 +635,7 @@ export const Patients: React.FC<PatientsProps> = ({
               </tr>
             </thead>
             <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-              {filteredPatients.map((patient) => (
+              {filteredPatients.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map((patient) => (
                 <tr
                   key={patient.id}
                   className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors cursor-pointer group"
@@ -728,7 +746,9 @@ export const Patients: React.FC<PatientsProps> = ({
             </tbody>
           </table>
         </div>
+        <Pager page={page} pageSize={PAGE_SIZE} total={filteredPatients.length} onChange={changePage} />
       </Card>
+      </div>
 
       {/* Doctor Assignment Modal */}
       <Modal isOpen={isAssignModalOpen} onClose={() => setIsAssignModalOpen(false)} title={canMoveBranch ? t('branches.assignTitle') : "Doktorga Biriktirish"}>
