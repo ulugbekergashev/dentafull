@@ -1,4 +1,5 @@
 import React, { useId } from 'react';
+import { SnowCap } from './Snowfall';
 
 /**
  * DentaCRM brend belgisi.
@@ -73,9 +74,13 @@ interface LogoProps {
 /** Belgi + "DentaCRM" so'z belgisi. Dark rejimda ranglar avtomatik almashadi. */
 export const Logo: React.FC<LogoProps> = ({ size = 'md', forceLight = false, className = '' }) => (
   <div className={`flex items-center gap-2.5 ${className}`}>
+    <span className="relative shrink-0">
     {/* Dark rejimda belgi yorqinroq ko'k bilan almashadi */}
     <LogoMark tone="brand" className={`${MARK_SIZES[size]} ${forceLight ? '' : 'dark:hidden'}`} />
     {!forceLight && <LogoMark tone="onDark" className={`${MARK_SIZES[size]} hidden dark:block`} />}
+    {/* Reklama sahifalari (forceLight) o'zgarmasin */}
+    {!forceLight && <SnowCap />}
+    </span>
     <span className={`${WORDMARK_SIZES[size]} font-extrabold tracking-tight leading-none`}>
       <span className={forceLight ? 'text-slate-900' : 'text-slate-900 dark:text-white'}>Denta</span>
       <span className={forceLight ? 'text-primary-600' : 'text-primary-600 dark:text-primary-400'}>CRM</span>

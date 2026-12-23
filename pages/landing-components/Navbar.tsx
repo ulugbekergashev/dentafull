@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { Menu, X, Phone } from "lucide-react";
 import { LogoMark } from "../../components/Logo";
+import { SnowCap } from "../../components/Snowfall";
 import { useLandingCopy } from "./useLandingCopy";
 import { LANDING_CONST } from "./content";
 import { LanguageToggle } from "./ui";
@@ -61,7 +62,10 @@ export default function Navbar({ onOpenDemoModal, scrollToSection }: NavbarProps
             onClick={go("hero")}
             className="flex items-center gap-2 cursor-pointer group shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 rounded-lg"
           >
-            <LogoMark className="w-9 h-9 group-hover:scale-105 transition-transform" />
+            <span className="relative group-hover:scale-105 transition-transform">
+              <LogoMark className="w-9 h-9" />
+              <SnowCap />
+            </span>
             <span className="text-lg font-extrabold tracking-tight text-slate-900">
               {t('auto.Denta')}<span className="text-primary-600">{t('auto.CRM')}</span>
             </span>

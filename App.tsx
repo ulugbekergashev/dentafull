@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Routes, Route, NavLink, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Calendar as CalendarIcon,
-  DollarSign, Settings as SettingsIcon, Menu, X, Moon, Sun, LogOut,
+  DollarSign, Settings as SettingsIcon, Menu, X, Moon, Sun, Snowflake, LogOut,
   Building2, Shield, Activity, RefreshCw, AlertTriangle, Loader2, Package, Search, UserCheck, Plus, Edit, Trash2, ListOrdered, FlaskConical, MessageSquare, Wallet, Sparkles, TrendingUp, CreditCard, Target, IdCard, BarChart3, GraduationCap, LifeBuoy, KeyRound, ClipboardList
 } from 'lucide-react';
 import { Dashboard } from './pages/Dashboard';
@@ -18,6 +18,8 @@ import { Settings } from './pages/Settings';
 import { SignIn } from './pages/SignIn';
 // Landing faqat tizimga kirmagan mehmonga kerak — alohida chunk sifatida
 // yuklanadi, shunda CRM foydalanuvchisi marketing sahifasi kodini tortmaydi.
+import { Snowfall } from './components/Snowfall';
+import { isSnowSeason, readSnowOn, saveSnowOn } from './utils/snowSeason';
 const LandingPage = React.lazy(() => import('./pages/LandingPage'));
 // Reklamadan keladigan qisqa forma sahifalari: /lifetime, /monthly va ruschasi /lifetime-ru, /monthly-ru
 const AdLeadPage = React.lazy(() => import('./pages/AdLeadPage'));
@@ -167,6 +169,9 @@ const AppContent: React.FC = () => {
   const [receptionistId, setReceptionistId] = useState<string>('');
   const [technicianId, setTechnicianId] = useState<string>('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  // Qishki bezak: mavsumda (utils/snowSeason) o'zi chiqadi, xodim tepadagi ❄ tugma bilan o'chira oladi
+  const [snowOn, setSnowOn] = useState(() => readSnowOn());
+  const toggleSnow = () => { saveSnowOn(!snowOn); setSnowOn(!snowOn); };
   const [isDarkMode, setIsDarkMode] = useState(() => {
     // Dark mode holatini saqlash: localStorage в†’ tizim sozlamasi
     try {
@@ -1560,7 +1565,9 @@ const AppContent: React.FC = () => {
 
   return (
     <PermissionsProvider value={perms}>
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-sans transition-colors duration-200">
+    <div className="isolate min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-sans transition-colors duration-200">
+      {/* Qor kontent ORQASIDA (-z-10 + isolate): jadval va formalar ustiga tushmaydi. Telefonda yo'q — batareya */}
+      {snowOn && <Snowfall color={isDarkMode ? '255,255,255' : '125,176,250'} flakes={50} className="-z-10 hidden lg:block" />}
       <ToastContainer toasts={toasts} removeToast={removeToast} />
       {/* Kalendarda pastki o'ng burchakdagi qabullarni to'sib qo'ymasin */}
       {!onCalendarPage && <InstallPWAButton />}
@@ -1929,6 +1936,17 @@ const AppContent: React.FC = () => {
                 {formatHeaderDate(language)}
               </span>
               <div className="hidden 2xl:block h-6 w-px bg-gray-200 dark:bg-gray-700"></div>
+              {isSnowSeason() && (
+                <button
+                  onClick={toggleSnow}
+                  aria-pressed={snowOn}
+                  aria-label={t(snowOn ? 'snow.off' : 'snow.on')}
+                  title={t(snowOn ? 'snow.off' : 'snow.on')}
+                  className={`p-2 rounded-full transition-colors hover:bg-gray-100 dark:hover:bg-gray-700 ${snowOn ? 'text-sky-500 dark:text-sky-300' : 'text-gray-400'}`}
+                >
+                  <Snowflake className="w-5 h-5" />
+                </button>
+              )}
               <button
                 onClick={() => setIsDarkMode(!isDarkMode)}
                 className="p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-full transition-colors"

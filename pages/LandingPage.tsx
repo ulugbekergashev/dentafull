@@ -20,6 +20,8 @@ import Cta from './landing-components/Cta';
 import Footer from './landing-components/Footer';
 import StickyMobileCta from './landing-components/StickyMobileCta';
 import DemoRequestModal from './landing-components/DemoRequestModal';
+import { Snowfall } from '../components/Snowfall';
+import { readSnowOn } from '../utils/snowSeason';
 
 import { useLandingCopy } from './landing-components/useLandingCopy';
 import { useDemoPopupTrigger, markPopupShown } from './landing-components/hooks/useDemoPopupTrigger';
@@ -27,6 +29,7 @@ import { useDemoPopupTrigger, markPopupShown } from './landing-components/hooks/
 export const LandingPage: React.FC = () => {
   const { c, lang } = useLandingCopy();
   const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
+  const [snowOn] = useState(() => readSnowOn());
 
   /** Qo'lda ochilganda ham avtomatik popup boshqa chiqmaydi */
   const openDemoModal = useCallback(() => {
@@ -64,6 +67,8 @@ export const LandingPage: React.FC = () => {
       className="min-h-screen bg-white text-slate-800 font-sans antialiased overflow-x-hidden
                  selection:bg-primary-500/20 selection:text-primary-900 pb-20 lg:pb-0"
     >
+      {/* Landing bo'limlarining o'z foni bor — qor ustidan yog'adi, siyrak va mayda; bosishga xalaqit bermaydi */}
+      {snowOn && <Snowfall color="147,190,252" flakes={45} className="z-[45]" />}
       <Navbar onOpenDemoModal={openDemoModal} scrollToSection={scrollToSection} />
 
       <main>
